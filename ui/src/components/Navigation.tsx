@@ -14,6 +14,7 @@ import {
 import { AiAssistant } from "./ai/AiAssistant.tsx";
 import { useIsAiServiceAvailable } from "../ai/appConfig";
 import { UserMenu } from "./UserMenu.tsx";
+import { getConfig } from "../appConfig.ts";
 
 const Navigation = () => {
   const navigate = useNavigate();
@@ -21,10 +22,17 @@ const Navigation = () => {
   const { pathname } = useLocation();
   const selectedKey = pathname.split("/")[1] || "chains";
   const permissions = usePermissions();
+  const productionMode = getConfig().productionMode === true;
 
   const isAiServiceAvailable = useIsAiServiceAvailable();
 
   const items = useMemo(() => {
+    const devToolsItem: ProtectedMenuItem = {
+      label: <Link to="/devtools">Dev Tools</Link>,
+      key: "devtools",
+      icon: <OverridableIcon name="bug" />,
+      require: { devTools: ["read"] },
+    };
     const protectedItems: ProtectedMenuItem[] = [
       {
         label: <Link to="/chains">Chains</Link>,
@@ -44,15 +52,10 @@ const Navigation = () => {
         icon: <OverridableIcon name="tool" />,
         require: { adminTools: ["read"] },
       },
-      {
-        label: <Link to="/devtools">Dev Tools</Link>,
-        key: "devtools",
-        icon: <OverridableIcon name="bug" />,
-        require: { devTools: ["read"] },
-      },
+      ...(!productionMode ? [devToolsItem] : []),
     ];
     return protectMenuItems(protectedItems, permissions, "hide");
-  }, [permissions]);
+  }, [permissions, productionMode]);
 
   return (
     <nav className={styles.navigation}>
