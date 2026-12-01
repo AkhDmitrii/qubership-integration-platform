@@ -52,6 +52,51 @@ class VariablesServiceTest {
     }
 
     @Test
+    void shouldPreserveVariableReferencesInsideVariableValues() {
+        VariablesService service = service(false);
+        when(applicationConfiguration.getNamespace()).thenReturn("namespace-a");
+        stubCommonVariables(Map.of("A", "value", "B", "some-#{A}"));
+
+        service.refreshCommonVariables();
+
+        assertEquals("some-#{A}", service.injectVariables("#{B}"));
+        assertEquals("value", service.injectVariables("#{A}"));
+    }
+
+    @Test
+    void shouldPreserveNestedReferencesWhenEscapingVariableValues() {
+        VariablesService service = service(false);
+        when(applicationConfiguration.getNamespace()).thenReturn("namespace-a");
+        stubCommonVariables(Map.of("A", "<tag&>", "B", "some-#{A}"));
+
+        service.refreshCommonVariables();
+
+        assertEquals("body=some-#{A}", service.injectVariables("body=#{B}", true));
+    }
+
+    @Test
+    void shouldEscapeDirectReferencesWhenVariableValuesContainReferences() {
+        VariablesService service = service(false);
+        when(applicationConfiguration.getNamespace()).thenReturn("namespace-a");
+        stubCommonVariables(Map.of("A", "<tag&>", "B", "some-#{A}"));
+
+        service.refreshCommonVariables();
+
+        assertEquals("body=&lt;tag&amp;&gt;", service.injectVariables("body=#{A}", true));
+    }
+
+    @Test
+    void shouldUseDefaultValueWhenVariableIsMissing() {
+        VariablesService service = service(false);
+        when(applicationConfiguration.getNamespace()).thenReturn("namespace-a");
+        stubCommonVariables(Map.of());
+
+        service.refreshCommonVariables();
+
+        assertEquals("fallback", service.injectVariables("#{missing:-fallback}"));
+    }
+
+    @Test
     void shouldEscapeCommonVariablesWhenRequested() {
         VariablesService service = service(false);
         when(applicationConfiguration.getNamespace()).thenReturn("namespace-a");

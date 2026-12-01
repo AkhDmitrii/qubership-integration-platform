@@ -189,8 +189,8 @@ const R_MAAS_AGENT_ABSENT =
 // Value unions have no rows, and none should be added per element. A branch set with no `const`
 // (a literal or a `#{variable}` placeholder) is not an axis, so the extractor skips it, and every
 // such property resolves through one mechanism: the engine substitutes the route XML at deploy.
-// `specs/runtime/placeholder.spec.ts` covers that class once — resolution, a change under a live
-// chain, and a variable missing at deploy.
+// `specs/runtime/placeholder.spec.ts` covers that class once — resolution, nested references left
+// literal, a change under a live chain, and a variable missing at deploy.
 // The secured-variable placeholder is not covered, and the registry has no row to say so: engine's
 // `VariablesService.pollSecuredVariables()` reads secrets through `KubeOperator`, which returns
 // nothing on Compose, while the catalog keeps them in `LocalDevKubeSecretOperator`.

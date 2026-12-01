@@ -6,17 +6,18 @@ import { platformFetch as fetch } from "../../env/platform-http.js";
  * mechanism, so one chain proves it and a case per element would prove the same fact again. The
  * mechanism is the engine's, and it runs at **deploy** time: `IntegrationRuntimeService` passes the
  * route XML through `VariablesService.injectVariables` before it builds the route, and the snapshot
- * still carries the literal `#{…}`. Three contracts follow, one case each:
+ * still carries the literal `#{…}`. Four contracts follow, one case each:
  *
  * - the seeded chain answers with the value the seed wrote into the variable;
+ * - a script reference returns a variable's value without resolving references inside that value;
  * - a variable changed under a live chain is **not** served until the chain is redeployed, even
  *   once the engine holds the new value;
  * - a variable missing at deploy parks the deployment in `PROCESSING` with "Couldn't resolve
  *   variables", not `FAILED`, and the engine's retry brings it up once the variable exists.
  *
- * The last two build their own chains in the worker folder. The seed refuses any chain that does
+ * The last three build their own chains in the worker folder. The seed refuses any chain that does
  * not go live, and changing the seeded variable would race the first case in a parallel project.
- * Both are classic-only: a deploy into the shared micro domain rolls its pod.
+ * All three are classic-only: a deploy into the shared micro domain rolls its pod.
  *
  * Common variables only. Secured variables never reach the engine on Compose: its
  * `pollSecuredVariables()` reads them through `KubeOperator`, which returns nothing in dev mode,
@@ -38,6 +39,7 @@ import {
 } from "../../support/corpus.js";
 import { MARKER_HEADER, createScriptChain, tokenizedChain, type DeployableChain } from "../../support/deployable.js";
 import { noteChain } from "../../support/diagnostics.js";
+import { deploymentRows } from "../../support/spec-owned.js";
 import { tokenized } from "../../support/run.js";
 import { callChain, element, elementNames, HTTP_TRIGGER_STEPS } from "../../support/sessions.js";
 import { withBuilt, type Built, type BuiltService } from "../../support/cleanup.js";
@@ -96,6 +98,71 @@ test.describe("variable placeholders", { tag: ["@engine", "@catalog"] }, () => {
     const session = await sessions.byExternalId(call.token, { elements: 3 });
     expect(elementNames(session)).toEqual([...HTTP_TRIGGER_STEPS, "Resolve Placeholder"]);
     expect(element(session, "Resolve Placeholder")?.headersAfter?.["e2e-placeholder"]).toBe(value);
+  });
+
+  // Shown failing: the base deployment stays PROCESSING and reports a missing variable copied from B's value.
+  test("keeps references inside variable values literal", { tag: ["@classic-only"], annotation: { type: "classic-only", description: "the case deploys its own chains; the micro counterpart runs in an isolated domain under runtime-micro-redeploy" } }, async ({ request, env, catalog, folder, run }) => {
+    test.setTimeout(ENGINE_CASE_TIMEOUT);
+    const leaf = tokenized(run, "nested-leaf");
+    const composed = tokenized(run, "nested-value");
+
+    await withBuilt(catalog, async (built) => {
+      await catalog.addCommonVariables({ [leaf]: "value", [composed]: `some-#{${leaf}}` });
+      built.services.push({
+        name: `the common variables ${leaf} and ${composed}`,
+        remove: () => catalog.deleteCommonVariables([leaf, composed]),
+      });
+
+      const direct = await createScriptChain(
+        catalog,
+        run,
+        {
+          what: "nested-variable-direct",
+          parentId: folder.id,
+          script: `exchange.getMessage().setBody("#{${leaf}}")`,
+          scriptName: "Read Variable",
+          logging: SEED_LOGGING,
+        },
+        built.chains,
+      );
+      const nested = await createScriptChain(
+        catalog,
+        run,
+        {
+          what: "nested-variable-value",
+          parentId: folder.id,
+          script: `exchange.getMessage().setBody("#{${composed}}")`,
+          scriptName: "Read Nested Variable",
+          logging: SEED_LOGGING,
+        },
+        built.chains,
+      );
+
+      await deploy(catalog, direct);
+      await waitForDeployed(catalog, [direct]);
+      await waitForRoutes(env, [direct]);
+      const directCall = await callChain(request, env.chainUrl(direct.contextPath), { data: {} });
+      expect(directCall.response.status()).toBe(200);
+      expect(await directCall.response.text()).toBe("value");
+
+      await deploy(catalog, nested);
+      let rows: string[] = [];
+      await expect
+        .poll(
+          async () => {
+            rows = await deploymentRows(catalog, nested.id);
+            return rows.some((row) => row.startsWith("DEPLOYED") || row.includes("Couldn't resolve variables"));
+          },
+          { timeout: DEPLOY_TIMEOUT, message: "the engine did not report the nested-variable deployment" },
+        )
+        .toBe(true);
+      expect(rows).toEqual(["DEPLOYED: "]);
+
+      await waitForRoutes(env, [nested]);
+      const nestedCall = await callChain(request, env.chainUrl(nested.contextPath), { data: {} });
+      expect(nestedCall.response.status()).toBe(200);
+      expect(await nestedCall.response.text()).toBe(`some-#{${leaf}}`);
+    });
   });
 
   test("a changed variable is served only after a redeploy", { tag: ["@classic-only"], annotation: { type: "classic-only", description: "a deploy into the shared micro domain rolls its pod under every runtime-micro case; the micro redeploy runs in a domain of its own, in the runtime-micro-redeploy project" } }, async ({ request, env, catalog, folder, run }) => {
