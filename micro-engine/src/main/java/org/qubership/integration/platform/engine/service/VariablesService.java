@@ -122,6 +122,17 @@ public class VariablesService {
                 }
             }
 
+            // Check source references before substitution so tokens in variable values remain literal.
+            Matcher matcher = VARIABLE_PATTERN.matcher(text);
+            while (matcher.find()) {
+                String variableExpression = matcher.group().substring(2, matcher.group().length() - 1);
+                // Commons Text resolves its `:-` default even when the variable is absent.
+                if (!mergedVariables.containsKey(variableExpression) && !variableExpression.contains(":-")) {
+                    throw new DeploymentRetriableException(
+                        "Couldn't resolve variables. " + matcher.group(0) + " variable doesn't exist");
+                }
+            }
+
             // substitute variables
             // #{var}
             if (!escapeDesignTimeVariables) {
@@ -134,11 +145,6 @@ public class VariablesService {
             lock.readLock().unlock();
         }
 
-        Matcher matcher = VARIABLE_PATTERN.matcher(text);
-        if (matcher.find()) {
-            throw new DeploymentRetriableException(
-                "Couldn't resolve variables. " + matcher.group(0) + " variable doesn't exist");
-        }
         return text;
     }
 
