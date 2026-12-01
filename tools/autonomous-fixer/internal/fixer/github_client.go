@@ -70,10 +70,7 @@ func EngineeringVariables(repository, baseURL string, worker bool) (RepositoryVa
 	if worker {
 		return workerSettings{}, nil
 	}
-	key := "AGENT_PUBLICATION_TOKEN"
-	if _, enabled := organizationPublisher(); enabled {
-		key = "GH_ACCESS_TOKEN"
-	}
+	key := "AGENT_VARIABLES_READ_TOKEN"
 	token := os.Getenv(key)
 	if token == "" {
 		return nil, fmt.Errorf("%s is required to read repository variables", key)
