@@ -251,33 +251,44 @@ func TestHostedFailedJobRerunGetsFreshCheckpoint(t *testing.T) {
 
 	next := old
 	next.RunAttempt++
-	next.Status, next.Conclusion = "in_progress", ""
+	next.Status, next.Conclusion = "completed", "success"
 	next.TriggeringActor = GitHubUser{ID: 14, Login: "outsider", Type: "User"}
 	api.Runs = append(api.Runs, next)
-	start := done
-	start.Payload.Action = "in_progress"
-	start.Payload.WorkflowRun = next
-	start.Payload.Sender = GitHubUser{ID: 14, Login: "outsider", Type: "User"}
-	result, err := RunAction(context.Background(), "control", start)
-	if err == nil && result.Result != nil && result.Result.Disposition == "accepted" {
+	request := cfg
+	request.EventName = "workflow_dispatch"
+	request.Actor, request.TriggeringActor = ActionsBotLogin, ActionsBotLogin
+	request.Payload.Sender = api.Bot
+	request.Inputs = map[string]string{"operation": "reconcile-run", "issue": "1", "worker_run": strconv.FormatInt(next.ID, 10), "worker_attempt": "2"}
+	if result := actionCall(t, "control", request); result.Result.Disposition != "ignored" || len(api.Runs) != 2 {
 		t.Fatal("unlisted rerun operator admitted")
 	}
-	start.Payload.Sender = GitHubUser{ID: 13, Login: "bob", Type: "User"}
-	api.Runs[1].TriggeringActor = start.Payload.Sender
-	if result := actionCall(t, "control", start); result.Result == nil || result.Result.Disposition != "accepted" {
-		t.Fatal("retry admission", result)
+	api.Runs[1].TriggeringActor = GitHubUser{ID: 13, Login: "bob", Type: "User"}
+	original := api.Issue.Body
+	edited := "Changed after the first attempt"
+	api.Issue.Body = &edited
+	if result := actionCall(t, "control", request); result.Result.Disposition != "ignored" {
+		t.Fatal("rerun accepted changed requirements")
 	}
-	cfg.RunAttempt = next.RunAttempt
-	retry := actionCall(t, "work", cfg).Checkpoint
-	if retry == nil || retry.Run.RunID != first.Run.RunID || retry.Run.RunAttempt != 2 {
-		t.Fatal("missing second-attempt checkpoint", retry)
+	api.Issue.Body = original
+	actionCall(t, "control", request)
+	actionCall(t, "control", request)
+	if len(api.Runs) != 3 {
+		t.Fatalf("expected one replacement dispatch, got %d run records", len(api.Runs))
 	}
-	sealed, _ := sealFixture(t, *retry, "author-reported-fixed", "Fixed on the second attempt.")
+	cfg, retry := actionHostedWorker(t, api, cfg)
+	if retry.Run.RunID == first.Run.RunID || retry.ExecutionID == first.ExecutionID || retry.AttemptID == first.AttemptID {
+		t.Fatal("replacement reused the failed admission", retry)
+	}
+	actionCall(t, "control", done)
+	after := actionReadState(t, api)
+	if after.Phase != "working" {
+		t.Fatal("old completion changed the active execution", after.Phase)
+	}
+	sealed, _ := sealFixture(t, *retry, "author-reported-fixed", "Fixed on the replacement run.")
 	complete := actionHostedComplete(api, cfg, sealed)
-	complete.Payload.WorkflowRun = api.Runs[1]
 	actionCall(t, "control", complete)
 	state := actionReadState(t, api)
 	if state.HostedCandidate == nil || state.HostedCandidate.Run != retry.Run {
-		t.Fatal("candidate is not bound to the second attempt", state.Phase)
+		t.Fatal("candidate is not bound to the replacement run", state.Phase)
 	}
 }

@@ -107,9 +107,6 @@ func (a *GitHubAdapter) runFor(ctx context.Context, execution Execution) (*Workf
 			return nil, err
 		}
 		expected.RunID = hint
-		if execution.Run != nil {
-			expected.RunAttempt = execution.Run.RunAttempt
-		}
 		if !MatchWorkerRun(run, expected) {
 			return nil, fmt.Errorf("worker run provenance does not match the dispatch")
 		}
