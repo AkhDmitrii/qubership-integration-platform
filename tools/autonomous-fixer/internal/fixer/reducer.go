@@ -6,7 +6,7 @@ import (
 )
 
 var humanEvents = []string{"fix", "label-added", "label-removed", "stop", "resume", "retry", "answer", "requirements", "status"}
-var callbackEvents = []string{"run-started", "run-finished", "verifying", "decision-request", "no-change", "candidate", "hosted-candidate"}
+var callbackEvents = []string{"run-readmitted", "run-started", "run-finished", "verifying", "decision-request", "no-change", "candidate", "hosted-candidate"}
 
 func active(s *State) []int {
 	out := []int{}
@@ -90,6 +90,29 @@ func authorization(s *State) {
 func sameRun(e Execution, source Source) bool {
 	return e.Run != nil && e.Run.RunID == source.RunID && e.Run.RunAttempt == source.RunAttempt
 }
+func checkpointQuestionID(e Execution) string {
+	id := fmt.Sprintf("%s/checkpoint/%d", e.ID, e.ContractVersion)
+	if e.Run.RunAttempt > 1 {
+		return fmt.Sprintf("%s/attempt/%d", id, e.Run.RunAttempt)
+	}
+	return id
+}
+
+func canReadmit(s *State, e *Execution) bool {
+	if e.Run == nil || e.Mode != "hosted" || s.Desired != "running" || e.Generation != s.Generation || e.ContractVersion != s.Contract.Version || s.HostedCandidate != nil || s.HostedPublication != nil || s.Replan {
+		return false
+	}
+	questions := openQuestions(s)
+	if s.Phase == "working" {
+		return len(questions) == 0 && e.Status == "running"
+	}
+	if s.Phase != "waiting-human" || len(questions) != 1 || (e.Status != "completed" && e.Status != "running") {
+		return false
+	}
+	d := s.Decisions[questions[0]]
+	return d.ID == checkpointQuestionID(*e) && d.Reason == "environment-blocked" && d.HostedResult == nil
+}
+
 func validSource(e Event) bool {
 	switch e.Type {
 	case "label-added":
@@ -364,6 +387,25 @@ func Transition(previous *State, event Event, context TransitionContext) (Result
 			addEffect(s, "cancel", s.Executions[i], EffectPayload{})
 		}
 		return accept("Continuation requires an allowed user.")
+	}
+	if event.Type == "run-readmitted" {
+		if !canReadmit(s, e) || !context.RequirementsCurrent || !Allowed(context.AllowedActors, event.Actor) || e.Run.RunID != event.Source.RunID || e.Run.RunAttempt >= event.Source.RunAttempt {
+			return reject("Rerun admission is no longer valid.")
+		}
+		for _, i := range openQuestions(s) {
+			d := &s.Decisions[i]
+			d.Status = "answered"
+			d.Answer = &Answer{Actor: event.Actor, Text: "Retry the failed worker", Source: key}
+			for j := range s.StopEpisodes {
+				if s.StopEpisodes[j].DecisionID == d.ID {
+					s.StopEpisodes[j].Status = "closed"
+				}
+			}
+		}
+		e.Run = &RunIdentity{RunID: event.Source.RunID, RunAttempt: event.Source.RunAttempt}
+		e.Status = "running"
+		s.Phase = "working"
+		return accept("Worker rerun admitted.")
 	}
 	if event.Type == "run-started" {
 		if e.Mode == "hosted" && !context.RequirementsCurrent {

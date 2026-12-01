@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ActionConfig struct {
@@ -224,7 +225,11 @@ func (s *actionSession) worker(ctx context.Context, callback bool) error {
 	if !callback && (executionMode(execution.Mode) != executionMode(s.cfg.Inputs["mode"]) || executionMode(execution.Mode) != executionMode(s.cfg.Mode)) {
 		return fmt.Errorf("worker mode does not match the dispatch and repository configuration")
 	}
-	if callback && (run.Status != "completed" || run.Conclusion != s.cfg.Payload.WorkflowRun.Conclusion) {
+	if callback && s.cfg.Payload.Action == "in_progress" {
+		if run.Status != "in_progress" || attempt < 2 {
+			return fmt.Errorf("worker rerun is no longer in progress")
+		}
+	} else if callback && (run.Status != "completed" || run.Conclusion != s.cfg.Payload.WorkflowRun.Conclusion) {
 		return fmt.Errorf("worker completion is not confirmed")
 	}
 	s.execution, s.run = execution, &run
@@ -352,6 +357,61 @@ func (s *actionSession) activeWorker() bool {
 	return e.Run != nil && e.Run.RunID == s.run.ID && e.Run.RunAttempt == s.run.RunAttempt && e.Status == "running" && st.Desired == "running" && e.Generation == st.Generation && e.ContractVersion == st.Contract.Version
 }
 
+func (s *actionSession) readmit(ctx context.Context, controller *Controller) (Result, error) {
+	previous := s.execution.Run
+	if s.cfg.Mode != "hosted" || previous == nil || previous.RunID != s.run.ID || previous.RunAttempt >= s.run.RunAttempt || s.run.Status != "in_progress" || !human(s.run.TriggeringActor) {
+		return Result{State: s.state, Disposition: "ignored", Reason: "No failed admission to retry."}, nil
+	}
+	var prior WorkflowRun
+	if err := s.cfg.Client.Request(ctx, "GET", fmt.Sprintf("/actions/runs/%d/attempts/%d", previous.RunID, previous.RunAttempt), nil, &prior); err != nil {
+		return Result{}, err
+	}
+	expected := s.adapter.expected(*s.execution)
+	expected.RunID, expected.RunAttempt = previous.RunID, previous.RunAttempt
+	if !MatchWorkerRun(prior, expected) || prior.Status != "completed" || prior.Conclusion != "failure" {
+		return Result{State: s.state, Disposition: "ignored", Reason: "The admitted attempt did not fail."}, nil
+	}
+	event := s.callback("run-readmitted", 1)
+	event.Actor = s.run.TriggeringActor.Login
+	return controller.Handle(ctx, event)
+}
+
+func (s *actionSession) waitForReadmission(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	for !s.activeWorker() {
+		e := s.execution
+		if e.Run == nil || e.Run.RunID != s.run.ID || e.Run.RunAttempt >= s.run.RunAttempt || !canReadmit(s.state, e) || !human(s.run.TriggeringActor) {
+			return fmt.Errorf("worker rerun is not eligible for admission")
+		}
+		actors, err := s.cfg.allowedActors(ctx)
+		if err != nil {
+			return err
+		}
+		if !Allowed(actors, s.state.Initiator, s.run.TriggeringActor.Login) {
+			return fmt.Errorf("worker rerun operator is not allowed")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for trusted rerun admission: %w", ctx.Err())
+		case <-time.After(5 * time.Second):
+		}
+		observed, err := s.adapter.ReadState(ctx)
+		if err != nil {
+			return err
+		}
+		if observed.Status != "ok" || observed.State == nil {
+			return fmt.Errorf("rerun admission state is unavailable")
+		}
+		s.state = observed.State
+		s.execution, err = s.adapter.execution(e.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult, error) {
 	output := ActionResult{Outputs: map[string]string{"process": "false", "download": "false", "admitted": "false"}}
 	session, err := loadAction(ctx, cfg)
@@ -360,6 +420,24 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 	}
 	output.Outputs["issue"] = strconv.FormatInt(session.issue.Number, 10)
 	controller := NewController(session.adapter)
+	if cfg.EventName == "workflow_run" && cfg.Payload.Action == "in_progress" {
+		if mode != "control" && mode != "route" {
+			return output, fmt.Errorf("unexpected rerun operation")
+		}
+		if err := session.worker(ctx, true); err != nil {
+			return output, err
+		}
+		if mode == "route" {
+			output.Outputs["process"] = "true"
+			return output, nil
+		}
+		result, err := session.readmit(ctx, controller)
+		output.Result = &result
+		if err == nil && result.Disposition == "accepted" {
+			err = SyncStopLabels(ctx, cfg.Client, session.adapter.Store.authors.Writer(), session.issue.Number, result.State)
+		}
+		return output, err
+	}
 	switch mode {
 	case "route":
 		if cfg.IsCompletionEvent() {
@@ -409,6 +487,19 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 		}
 		if session.issue.State != "open" {
 			return output, fmt.Errorf("issue is not open")
+		}
+		if cfg.RunAttempt > 1 && session.execution.Mode == "hosted" {
+			if mode == "admit" {
+				result, err := session.readmit(ctx, controller)
+				output.Result = &result
+				if err == nil && (result.Disposition == "accepted" || session.activeWorker()) {
+					output.Outputs["admitted"] = "true"
+				}
+				return output, err
+			}
+			if err := session.waitForReadmission(ctx); err != nil {
+				return output, err
+			}
 		}
 		if mode == "work" {
 			e, s := session.execution, session.state
@@ -534,7 +625,7 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 
 func (s *actionSession) handleWorkerResult(ctx context.Context, controller *Controller) (Result, error) {
 	decision := s.callback("decision-request", 2)
-	decision.QuestionID = fmt.Sprintf("%s/checkpoint/%d", s.execution.ID, s.execution.ContractVersion)
+	decision.QuestionID = checkpointQuestionID(*s.execution)
 	decision.Reason = "environment-blocked"
 	decision.Question = "The worker ended without a confirmed checkpoint. Inspect the run before continuing."
 	decision.ResumeCondition = "An allowed user resolves the worker failure or stops the task."

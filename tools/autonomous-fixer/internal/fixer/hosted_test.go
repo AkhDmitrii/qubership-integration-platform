@@ -237,3 +237,47 @@ func TestHostedReportAndPackageAreBoundToArtifact(t *testing.T) {
 		t.Fatal("sealed a candidate with a protected path", err)
 	}
 }
+
+func TestHostedFailedJobRerunGetsFreshCheckpoint(t *testing.T) {
+	api := testGitHubServer(t)
+	cfg, first := actionStartHosted(t, api)
+	old := api.Runs[0]
+	old.Status, old.Conclusion = "completed", "failure"
+	api.Runs[0] = old
+	done := cfg
+	done.EventName = "workflow_run"
+	done.Payload.WorkflowRun = old
+	actionCall(t, "control", done)
+
+	next := old
+	next.RunAttempt++
+	next.Status, next.Conclusion = "in_progress", ""
+	next.TriggeringActor = GitHubUser{ID: 14, Login: "outsider", Type: "User"}
+	api.Runs = append(api.Runs, next)
+	start := done
+	start.Payload.Action = "in_progress"
+	start.Payload.WorkflowRun = next
+	start.Payload.Sender = GitHubUser{ID: 14, Login: "outsider", Type: "User"}
+	result, err := RunAction(context.Background(), "control", start)
+	if err == nil && result.Result != nil && result.Result.Disposition == "accepted" {
+		t.Fatal("unlisted rerun operator admitted")
+	}
+	start.Payload.Sender = GitHubUser{ID: 13, Login: "bob", Type: "User"}
+	api.Runs[1].TriggeringActor = start.Payload.Sender
+	if result := actionCall(t, "control", start); result.Result == nil || result.Result.Disposition != "accepted" {
+		t.Fatal("retry admission", result)
+	}
+	cfg.RunAttempt = next.RunAttempt
+	retry := actionCall(t, "work", cfg).Checkpoint
+	if retry == nil || retry.Run.RunID != first.Run.RunID || retry.Run.RunAttempt != 2 {
+		t.Fatal("missing second-attempt checkpoint", retry)
+	}
+	sealed, _ := sealFixture(t, *retry, "author-reported-fixed", "Fixed on the second attempt.")
+	complete := actionHostedComplete(api, cfg, sealed)
+	complete.Payload.WorkflowRun = api.Runs[1]
+	actionCall(t, "control", complete)
+	state := actionReadState(t, api)
+	if state.HostedCandidate == nil || state.HostedCandidate.Run != retry.Run {
+		t.Fatal("candidate is not bound to the second attempt", state.Phase)
+	}
+}

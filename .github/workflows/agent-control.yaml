@@ -9,7 +9,7 @@ on:
   # Downloaded checkpoints are parsed as JSON and never executed.
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [QIP agent work]
-    types: [completed]
+    types: [in_progress, completed]
   workflow_dispatch:
     inputs:
       operation:
@@ -95,7 +95,8 @@ jobs:
             (contains(fromJSON('["/agent fix","/agent status","/agent stop","/agent resume","/agent retry"]'), github.event.comment.body) ||
              startsWith(github.event.comment.body, '/agent answer ')))) &&
           (github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.event == 'workflow_dispatch' &&
+            ((github.event.action == 'completed' || github.event.workflow_run.run_attempt > 1) &&
+             github.event.workflow_run.event == 'workflow_dispatch' &&
              !startsWith(github.event.workflow_run.display_title, 'qip-agent-auto-revise|'))) &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
@@ -142,7 +143,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
-          AGENT_PUBLICATION_TOKEN: ${{ vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_PUBLICATION_TOKEN || '' }}
+          AGENT_PUBLICATION_TOKEN: ${{ vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_VARIABLES_READ_TOKEN || '' }}
       - if: steps.route.outputs.download == 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -157,7 +158,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
-          AGENT_PUBLICATION_TOKEN: ${{ vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_PUBLICATION_TOKEN || '' }}
+          AGENT_PUBLICATION_TOKEN: ${{ vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_VARIABLES_READ_TOKEN || '' }}
           AGENT_CHECKPOINT_PATH: ${{ runner.temp }}/agent-checkpoint/checkpoint.json
           AGENT_HOSTED_ARTIFACT_DIR: ${{ runner.temp }}/agent-checkpoint
 
@@ -176,12 +177,12 @@ jobs:
       candidate_run: ${{ needs.control.outputs.candidate_run }}
       candidate_attempt: ${{ needs.control.outputs.candidate_attempt }}
     secrets:
-      AGENT_PUBLICATION_TOKEN: ${{ secrets.AGENT_PUBLICATION_TOKEN }}
+      AGENT_PUBLICATION_TOKEN: ${{ secrets.AGENT_VARIABLES_READ_TOKEN }}
       GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
 
   observe-revision:
     if: >-
-      ${{ github.event_name == 'workflow_run' && vars.AGENT_ENABLED == 'true' &&
+      ${{ github.event_name == 'workflow_run' && github.event.action == 'completed' && vars.AGENT_ENABLED == 'true' &&
           vars.AGENT_MODE == 'hosted' &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.head_branch == github.event.repository.default_branch &&
@@ -198,5 +199,5 @@ jobs:
       actions: write
     uses: ./.github/workflows/agent-ci.yaml
     secrets:
-      AGENT_PUBLICATION_TOKEN: ${{ secrets.AGENT_PUBLICATION_TOKEN }}
+      AGENT_PUBLICATION_TOKEN: ${{ secrets.AGENT_VARIABLES_READ_TOKEN }}
       GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
