@@ -327,6 +327,24 @@ func TestRevisionAdmitsOnceAndFreezesTheHumanHeadAndSelectedFeedback(t *testing.
 	}
 }
 
+func TestManualRevisionCompletionUsesItsReceiptBeforeTheWorkflowEnds(t *testing.T) {
+	f, c, a := acceptedFixture(t)
+	ctx := t.Context()
+	if complete, err := c.CompletedManualRevision(ctx); complete || err != nil {
+		t.Fatalf("completion with only an admission receipt = %t, %v", complete, err)
+	}
+	if err := c.Report(ctx, a, Result{Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if complete, err := c.CompletedManualRevision(ctx); !complete || err != nil {
+		t.Fatalf("completion with a terminal receipt = %t, %v", complete, err)
+	}
+	f.change(func() { f.permission = "read" })
+	if complete, err := c.CompletedManualRevision(ctx); complete || !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("completion after the author lost write access = %t, %v", complete, err)
+	}
+}
+
 func TestRevisionRejectsUnsupportedOrUntrustedRequests(t *testing.T) {
 	for name, change := range map[string]func(*fixture){
 		"insufficient permissions":  func(f *fixture) { f.permission = "read" },

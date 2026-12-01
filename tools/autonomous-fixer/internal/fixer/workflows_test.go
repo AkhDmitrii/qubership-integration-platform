@@ -206,8 +206,8 @@ func TestManualRevisionRunsThroughTheCommentController(t *testing.T) {
 		t.Fatal("only the controller may receive the comment and it needs the admission result")
 	}
 	_, revise, _ := strings.Cut(control, "\n  revise-command:")
-	revise, notify, _ := strings.Cut(revise, "\n  notify-revision:")
-	notify, _, _ = strings.Cut(notify, "\n  observe-revision:")
+	revise, observe, _ := strings.Cut(revise, "\n  observe-manual-revision:")
+	observe, _, _ = strings.Cut(observe, "\n  observe-revision:")
 	for _, required := range []string{
 		"github.event_name == 'issue_comment'",
 		"vars.AGENT_ENABLED == 'true' && vars.AGENT_MODE == 'hosted'",
@@ -225,11 +225,11 @@ func TestManualRevisionRunsThroughTheCommentController(t *testing.T) {
 	for _, required := range []string{
 		"needs: revise-command",
 		"!cancelled() && needs.revise-command.outputs.revision_admitted == 'true'",
-		"PULL_REQUEST: ${{ github.event.issue.number }}",
-		"gh workflow run agent-ci.yaml",
+		"pull_request: ${{ format('{0}', github.event.issue.number) }}",
+		"uses: ./.github/workflows/agent-ci.yaml",
 	} {
-		if !strings.Contains(notify, required) {
-			t.Errorf("the CI observer notification needs %q", required)
+		if !strings.Contains(observe, required) {
+			t.Errorf("the manual revision observation needs %q", required)
 		}
 	}
 }

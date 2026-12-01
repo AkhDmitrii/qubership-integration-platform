@@ -37,6 +37,10 @@ on:
     types: [completed]
     branches: ['agent/fix/**', 'refs/pull/**', 'pull/**']
   workflow_call:
+    inputs:
+      pull_request:
+        description: Pull request number for an admitted manual revision
+        type: string
     secrets:
       AGENT_VARIABLES_READ_TOKEN:
         required: false
@@ -60,6 +64,9 @@ jobs:
     if: >-
       ${{ vars.AGENT_ENABLED == 'true' && vars.AGENT_MODE == 'hosted' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          (github.event_name != 'issue_comment' ||
+            (inputs.pull_request != '' &&
+             github.workflow_ref == format('{0}/.github/workflows/agent-control.yaml@{1}', github.repository, github.ref))) &&
           (github.event_name != 'pull_request_target' ||
             (github.event.action != 'closed' &&
              github.event.pull_request.head.repo.full_name == github.repository &&
@@ -113,6 +120,7 @@ jobs:
           AGENT_USE_ORG_BOT: ${{ vars.AGENT_USE_ORG_BOT == 'true' }}
           AGENT_ORG_BOT_LOGIN: ${{ vars.AGENT_ORG_BOT_LOGIN }}
           GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
+          AGENT_PUBLICATION_TOKEN: ${{ github.event_name == 'issue_comment' && vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_PUBLICATION_TOKEN || '' }}
           AGENT_ENABLED: ${{ vars.AGENT_ENABLED }}
           AGENT_MODE: ${{ vars.AGENT_MODE }}
           AGENT_ALLOWED_ACTORS: ${{ vars.AGENT_ALLOWED_ACTORS }}

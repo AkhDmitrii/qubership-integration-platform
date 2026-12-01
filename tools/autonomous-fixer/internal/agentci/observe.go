@@ -96,6 +96,11 @@ func completedRevision(repo fixer.Repository, event Event) int64 {
 
 func targets(ctx context.Context, client *fixer.GitHubClient, repo fixer.Repository, options Options) ([]int64, error) {
 	switch options.EventName {
+	case "issue_comment":
+		if options.PullRequest > 0 {
+			return []int64{options.PullRequest}, nil
+		}
+		return nil, nil
 	case "workflow_dispatch":
 		if options.PullRequest <= 0 {
 			return nil, fmt.Errorf("a pull request number is required")

@@ -214,23 +214,22 @@ jobs:
       GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
-  notify-revision:
+  observe-manual-revision:
     needs: revise-command
     if: ${{ !cancelled() && needs.revise-command.outputs.revision_admitted == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       actions: write
-    steps:
-      - name: Notify the CI observer
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          PULL_REQUEST: ${{ github.event.issue.number }}
-        run: |
-          [[ "$PULL_REQUEST" =~ ^[1-9][0-9]*$ ]]
-          gh workflow run agent-ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
-            -f pull_request="$PULL_REQUEST"
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: read
+    uses: ./.github/workflows/agent-ci.yaml
+    with:
+      pull_request: ${{ format('{0}', github.event.issue.number) }}
+    secrets:
+      AGENT_PUBLICATION_TOKEN: ${{ vars.AGENT_USE_ORG_BOT != 'true' && secrets.AGENT_PUBLICATION_TOKEN || '' }}
+      GH_ACCESS_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN || '' }}
 
   observe-revision:
     if: >-
