@@ -216,7 +216,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case p == "/actions/runs/123/attempts/1":
 		send(fixer.WorkflowRun{ID: 123, RunAttempt: 1, HeadRepository: f.cfg.Payload.Repository, Event: "issue_comment",
-			Path: ".github/workflows/agent-work.yaml", HeadBranch: "main", HeadSHA: f.cfg.WorkflowSHA,
+			Path: ".github/workflows/agent-control.yaml", HeadBranch: "main", HeadSHA: f.cfg.WorkflowSHA,
 			DisplayTitle: "qip-agent-revise|4|13", Status: f.status})
 	case p == "/rules/branches/main":
 		send([]any{})

@@ -84,8 +84,7 @@ func Observe(ctx context.Context, client *fixer.GitHubClient, options Options) (
 func completedRevision(repo fixer.Repository, event Event) int64 {
 	run := event.WorkflowRun
 	if event.Action != "completed" || run.Status != "completed" || run.ID <= 0 ||
-		!agentpr.SameRepository(run.HeadRepository, repo) || run.HeadBranch != repo.DefaultBranch ||
-		run.Path != ".github/workflows/agent-work.yaml" {
+		!agentpr.SameRepository(run.HeadRepository, repo) || run.HeadBranch != repo.DefaultBranch {
 		return 0
 	}
 	identity, err := run.RevisionIdentity()
