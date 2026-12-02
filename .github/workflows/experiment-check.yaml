@@ -1,0 +1,10 @@
+name: Fixture CI
+on: pull_request
+permissions: {contents: read}
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'src/example.ts(4,8): error TS2322: Type string is not assignable to number.'
+          exit 1
