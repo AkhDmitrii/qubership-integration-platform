@@ -1,0 +1,56 @@
+name: Replay screenshot publication
+on:
+  push:
+    branches: [test/fixer-evidence-dec04]
+permissions:
+  contents: read
+  issues: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: controller
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/tools/autonomous-fixer/go.mod
+          cache: false
+      - name: Stage evidence and package the fixture
+        run: |
+          cd controller/tools/autonomous-fixer
+          go build -o "$RUNNER_TEMP/publisher" ./cmd/agent-candidate
+          cd "$GITHUB_WORKSPACE"
+          h="$RUNNER_TEMP/replay"
+          mkdir -p "$h/result/step-0001-author/evidence" "$RUNNER_TEMP/bundle"
+          cp controller/.github/test-evidence/*.png "$h/result/step-0001-author/evidence/"
+          cp controller/.github/test-evidence/report.json "$h/result/"
+          python3 controller/tools/autonomous-fixer/scripts/hosted_evidence.py "$h" "$RUNNER_TEMP/staged"
+          cp "$RUNNER_TEMP"/staged/result/evidence/step-0001-author/*.png "$RUNNER_TEMP/bundle/"
+          cp "$RUNNER_TEMP/staged/result/report.json" "$RUNNER_TEMP/bundle/"
+          echo 'Screenshot publication fixture.' > candidate/ui/screenshot-publication-fixture.txt
+          "$RUNNER_TEMP/publisher" pack --workspace candidate --base "$(git -C candidate rev-parse HEAD)" --output "$RUNNER_TEMP/bundle/candidate.json"
+      - name: Create the fork issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api --method POST "repos/$GITHUB_REPOSITORY/issues" -f title='Verify screenshot publication from archived evidence' -f body='Fork-only replay of archived UI evidence. The draft tests image delivery and contains a fixture change.' -f 'labels[]=ready-for-agent' --jq .number)
+          echo "ISSUE=$n" >> "$GITHUB_ENV"
+      - name: Publish with the configured fixer identity
+        env:
+          AGENT_PUBLICATION_TOKEN: ${{ secrets.AGENT_PUBLICATION_TOKEN }}
+        run: |
+          b="$RUNNER_TEMP/bundle"
+          "$RUNNER_TEMP/publisher" publish --workspace candidate --base "$(git -C candidate rev-parse HEAD)" --bundle "$b/candidate.json" --expected-sha256 "$(sha256sum "$b/candidate.json" | cut -d' ' -f1)" --expected-report-sha256 "$(sha256sum "$b/report.json" | cut -d' ' -f1)" --default-branch main --scope-paths ui --issue "$ISSUE" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/pr.json"
+      - name: Check four embedded images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$(jq -r .number "$RUNNER_TEMP/pr.json")" --jq .body > "$RUNNER_TEMP/initial.md"
+          test "$(grep -c '](https://github.com/user-attachments/assets/' "$RUNNER_TEMP/initial.md")" = 4
