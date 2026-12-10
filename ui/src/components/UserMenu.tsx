@@ -8,7 +8,7 @@ import { ThemeContext } from "../theme/context.tsx";
 import { ThemeSwitcher } from "./ThemeSwitcher.tsx";
 
 const { Text } = Typography;
-const RESET_PREFERENCES_LABEL = "Reset interface preferences";
+const RESET_PREFERENCES_LABEL = "Reset saved interface preferences";
 
 type UserMenuState = {
   userInfo: UserInfo;
