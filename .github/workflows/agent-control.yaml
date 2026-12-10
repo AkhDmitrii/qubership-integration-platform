@@ -194,23 +194,3 @@ jobs:
     uses: ./.github/workflows/agent-ci.yaml
     secrets:
       AGENT_VARIABLES_READ_TOKEN: ${{ secrets.AGENT_VARIABLES_READ_TOKEN }}
-
-  docs-command:
-    if: >-
-      ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request == null &&
-          github.event.comment.user.type == 'User' &&
-          github.event.comment.user.login != vars.AGENT_ORG_BOT_LOGIN && github.event.comment.body == '/agent docs' &&
-          vars.AGENT_DOCS_ENABLED == 'true' &&
-          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    permissions:
-      contents: read
-      actions: read
-      issues: write
-      pull-requests: read
-    uses: ./.github/workflows/agent-docs-schedule.yaml
-    secrets:
-      AGENT_DOCS_APP_PRIVATE_KEY: ${{ secrets.AGENT_DOCS_APP_PRIVATE_KEY }}
-      AGENT_DOCS_READ_TOKEN: ${{ secrets.AGENT_DOCS_READ_TOKEN }}
-      AGENT_DOCS_GITHUB_TOKEN: ${{ secrets.AGENT_DOCS_GITHUB_TOKEN }}
-      GH_ACCESS_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

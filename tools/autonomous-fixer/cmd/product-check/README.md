@@ -55,12 +55,7 @@ product-check \
        --grep 'an opened chain returns to its parent folder'
 ```
 
-This returns `expected-test-failure`, with the original nonzero child exit code and failed test count preserved.
-The CLI exits zero only to report that the declared negative expectation was met; the product test remains failed.
-At least one exact failing test name is required.
-Every failed test must be named and carry assertion-shaped failure evidence.
-Unexpected timeouts, launcher errors, unavailable fixtures, and unrelated failures do not satisfy the negative expectation.
-Assertion wording identifies the reported failure mechanism, not its root cause: the worker still checks that the observed assertion is the intended defect rather than a bad setup.
+This returns `expected-test-failure`, with the original nonzero child exit code and failed test count preserved. The CLI exits zero only to report that the declared negative expectation was met; the product test remains failed. At least one exact failing test name is required. Every failed test must be named and carry assertion-shaped failure evidence. Unexpected timeouts, launcher errors, unavailable fixtures, and unrelated failures do not satisfy the negative expectation. Assertion wording identifies the reported failure mechanism, not its root cause: the worker still checks that the observed assertion is the intended defect rather than a bad setup.
 
 ## Measurement and expectation
 
@@ -77,11 +72,7 @@ The record distinguishes the observed test result from the command's requested e
 
 The CLI prints an `observations` array for each valid capture. Each entry includes an immutable `id`, measured outcome, test title and full name, file, project, and capture paths. IDs come from the validated capture record and test index, so repeated titles in separate runs remain distinct.
 
-A single invocation can cover a failing baseline defect and a passing healthy peer.
-Copy the supporting IDs into each stage result's `observation_ids`, set `outcome` to `measured`, and leave `evidence` empty.
-The controller supplies the measured outcome and proof paths: all selected tests passing establishes `pass`; any selected assertion failure establishes `fail`.
-It preserves a failed baseline even when the adapter's negative expectation was met.
-All valid failed product measurements in the final-verification stage catalog must appear in failed typed results, so selecting only passing tests cannot hide a failure.
+A single invocation can cover a failing baseline defect and a passing healthy peer. Copy the supporting IDs into each stage result's `observation_ids`, set `outcome` to `measured`, and leave `evidence` empty. The controller supplies the measured outcome and proof paths: all selected tests passing establishes `pass`; any selected assertion failure establishes `fail`. It preserves a failed baseline even when the adapter's negative expectation was met. All valid failed product measurements in the final-verification stage catalog must appear in failed typed results, so selecting only passing tests cannot hide a failure.
 
 The controller scans the current stage's capture records, validates report and log hashes, process status, report time, and paths, and excludes rejected captures from selectable observations. Unknown IDs and ambiguous legacy selectors can receive one declaration-only correction using existing proofs. Capture corruption remains an integrity failure. Archived responses with `product_tests` still use their original selector validation; new responses use observation IDs. IDs bind measurements precisely, but the worker must still choose tests that establish the accepted scenario.
 
@@ -101,6 +92,4 @@ Use the observation IDs printed by the CLI; the controller adds their capture re
 go test ./internal/checkrunner ./cmd/product-check
 ```
 
-Tests cover actual assertion failures flowing to repair, mixed baseline selectors, all final failures remaining visible, a timeout with no named selectors, a real failure hidden by `tee`, explicit Bash `pipefail`, expected negative assertions, missing and stale reports, empty selections, required test names, report/count inconsistencies, and setup/interruption failures.
-The Playwright fixture preserves the structure of an archived product run with image attachments removed; the Jest fixture follows the installed `@jest/test-result` JSON formatter.
-These tests launch small local fixture processes, not the product or a model.
+Tests cover actual assertion failures flowing to repair, mixed baseline selectors, all final failures remaining visible, a timeout with no named selectors, a real failure hidden by `tee`, explicit Bash `pipefail`, expected negative assertions, missing and stale reports, empty selections, required test names, report/count inconsistencies, and setup/interruption failures. The Playwright fixture preserves the structure of an archived product run with image attachments removed; the Jest fixture follows the installed `@jest/test-result` JSON formatter. These tests launch small local fixture processes, not the product or a model.

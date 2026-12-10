@@ -21,15 +21,13 @@ func TestIncompletePacketSkipsCredentialLookup(t *testing.T) {
 	if e != nil || !doctriage.IsPreflightSkip(report) || report.RequestAttempted || report.Response != nil {
 		t.Fatal(report, e)
 	}
-	p.PartialContext = true
-	p.Diff = "diff --git a/path b/path"
-	p.Documentation = []doctriage.Document{{Path: "help/docs/guide.md", Content: "Current guide"}}
+	p.Complete = true
 	p.BaseSHA = "base"
 	p.HeadSHA = "head"
 	p.DocsSHA = "docs"
 	p.ChangedPaths = []string{"file"}
 	if _, e = classifyPacket(context.Background(), p, key); e == nil {
-		t.Fatal("usable partial packet skipped the provider credential lookup")
+		t.Fatal("complete packet ignored missing credentials")
 	}
 }
 

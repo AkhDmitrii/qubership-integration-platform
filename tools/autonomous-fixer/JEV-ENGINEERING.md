@@ -2,7 +2,7 @@
 
 ## Pre-ready issue advice
 
-Set the repository variable `AGENT_PRE_READY_ON_OPEN` to `true` to run **QIP issue triage** when an issue opens. Automatic triage waits until the issue is five minutes old, then skips issues with an open pull request that closes them. A plain mention in a PR does not count. The workflow checks again before posting the recommendation. Manual runs bypass the delay and the closing PR check. The workflow reads the issue from GitHub and uses code from the default branch.
+Set the repository variable `AGENT_PRE_READY_ON_OPEN` to `true` to run **QIP issue triage** when an issue opens. Any issue author can trigger an automatic run. The workflow reads the issue from GitHub and uses code from the default branch.
 
 Set `AGENT_ALLOWED_ACTORS` to a comma-separated list of GitHub logins to enable manual triage. The workflow checks both the original operator and the user requesting a rerun against that list.
 
@@ -19,19 +19,17 @@ Set `AGENT_ALLOWED_ACTORS` to a comma-separated list of GitHub logins to enable 
      --packet "$snapshot_dir/packet.json" --output "$snapshot_dir/request"
    GITHUB_REPOSITORY="$repo" ISSUE_NUMBER="$issue" \
      python3 tools/autonomous-fixer/scripts/pre_ready.py snapshot "$snapshot_dir"
-   jq -r '.state | .issue_at_intake, .known_access_and_scope, (.repository_facts // empty)' "$snapshot_dir/snapshot.json"
+   jq -r '.state.issue_at_intake' "$snapshot_dir/snapshot.json"
    ```
-
-   The snapshot lists VS Code command titles for issues about extension commands. It also lists catalog setting names and element schema keys found in the checkout. Jev receives a bounded excerpt of these repository facts separately from any known access and scope. Command titles can differ from menu labels.
 
 2. Assess the printed excerpt before looking at a Jev recommendation for the issue. Keep the local capture private. Check that the excerpt can be stored as a repository artifact before dispatching.
 3. Select **QIP issue triage** in GitHub Actions on the default branch. Enter the issue number, the printed SHA-256 hash, and your assessment. If the snapshot differs from the one the workflow prepares, capture and assess the issue again.
 
-Automatic runs and matching manual runs use the repository secret `OPENROUTER_API_KEY` to classify eligible issues. Pull requests, closed issues, and issues labeled `ready-for-agent` are ineligible. A rerun can incur another charge. After classification the workflow creates or updates one signed recommendation on the issue and links to the run. Both automatic and manual runs use the same comment. A skipped or stale assessment produces only an Actions summary. Engineers decide whether to assign work or ask for more information.
+Automatic runs and matching manual runs use the repository secret `OPENROUTER_API_KEY` to classify eligible issues. Pull requests, closed issues, and issues labeled `ready-for-agent` are ineligible. A rerun can incur another charge. The workflow uses a read-only GitHub token. Engineers decide whether to assign work or ask for more information.
 
 Read the run summary or download the `pre-ready-triage` artifact. It includes the recommendation, the snapshot time and hash, unread comment count, policy version, provider request ID and cost when available, and classification time. A manual run skips the provider call when the supplied snapshot hash differs. A matching manual run archives the bounded, redacted excerpt in `reviewed-snapshot.json`. The workflow uploads the summary alone for automatic runs.
 
-To evaluate pre-ready triage, sample consecutive eligible issues. Use `agreement.json` from each manual run to track outcomes. Include only `agree` and `disagree` in the agreement rate. Keep abstentions, changed snapshots, and failed calls in the sample with their recorded statuses. Count each assessed snapshot once across reruns. After the engineer assigns a task, check whether the author actually needed the predicted information. Track useful early questions and ready issues that the recommendation would have delayed. Inspect comments and attachments before acting on a recommendation.
+For the pilot, sample consecutive eligible issues. Use `agreement.json` from each manual run to track outcomes. Include only `agree` and `disagree` in the agreement rate. Keep abstentions, changed snapshots, and failed calls in the sample with their recorded statuses. Count each assessed snapshot once across reruns. After the engineer assigns a task, check whether the author actually needed the predicted information. Track useful early questions and ready issues that the recommendation would have delayed. Inspect comments and attachments before acting on a recommendation.
 
 To classify an issue outside Actions, save its title, body, and any access facts available at intake. Run the check before adding `ready-for-agent`. Leave later comments, fixes, labels, and expected classification out of the packet.
 
@@ -73,7 +71,7 @@ observations and does not audit the recheck again. Model errors and uncertainty 
 verification result in force. Set `coverage_audit` to `shadow` to record predictions without a recheck. Omit
 the option to skip the audit.
 
-Reports record the Jev request and cost under `evidence/engineering-triage-*.json`. A recheck has its own verifier invocation and native usage. The audit cannot add required cases or decide that a case passes. Pre-ready advice uses `engineering-advice-v2`. Coverage advice uses `engineering-advice-v1`. Documentation triage keeps its own policy.
+Reports record the Jev request and cost under `evidence/engineering-triage-*.json`. A recheck has its own verifier invocation and native usage. The audit cannot add required cases or decide that a case passes. Pre-ready and coverage advice use the `engineering-advice-v1` policy. Documentation triage keeps its own policy.
 
 ## Legacy engineering routing
 
@@ -141,7 +139,7 @@ and does not establish a root cause.
 
 ## Policy and fallback
 
-The policy version is `engineering-triage-v12`. Readiness, focus, and semantic module hints require a selected probability of at least 0.80 and a margin of 0.50 over the next option. A strong question action or missing-consumer coverage recommendation also requires 0.80 and 0.50. Additional review topics require 0.70 and 0.30. The policy flags duplicate candidates for inspection at a probability of at least 0.85 and a margin of 0.60.
+The policy version is `engineering-triage-v12`. Readiness, focus, and semantic module hints require a selected probability of at least 0.80 and a margin of 0.50 over the next option. A strong question action or missing-consumer coverage recommendation also requires 0.80 and 0.50. Additional review topics require 0.70 and 0.30. Duplicate candidates require 0.85 and 0.60 because they are suggestions for inspection, not closure decisions. These are pilot thresholds, not calibrated success probabilities.
 
 Weaker positive module and review suggestions appear separately as `module_candidates` and `review_candidates`
 at probability 0.50 and margin 0.15. They are visible to the native agent but never add scheduled reviewers.
@@ -176,4 +174,4 @@ Unit and local integration tests cover changed evidence, stale candidate recomme
 
 Live classifier evaluations use archived issues and patches plus controlled contrasts. Their expectations are provisional development labels, not independent proof of accuracy. Evaluate explicit module hints separately from semantic Jev recommendations. Do not call an abstention a correct classification or use five issues to estimate production accuracy.
 
-No product end-to-end case is needed: these changes stay inside the controller, and its module integration tests cover the behavior. Hosted execution and permissions still require separate GitHub testing.
+No product E2E case is needed: these changes stay inside the controller, and its module integration tests cover the behavior. Hosted execution and permissions still require separate GitHub testing.

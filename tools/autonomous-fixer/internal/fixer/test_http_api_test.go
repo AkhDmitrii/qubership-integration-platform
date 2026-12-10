@@ -30,7 +30,7 @@ type testAPI struct {
 	DispatchReadMisses       int
 	DispatchProvisionalTitle bool
 	CompletionReadMisses     int
-	HostedReportReadMisses   int
+	PilotReportReadMisses    int
 	CancellationPending      bool
 	CurrentSHA               string
 	Labels                   map[string]bool
@@ -92,8 +92,8 @@ func (a *testAPI) serve(w http.ResponseWriter, r *http.Request) {
 		} else {
 			visible := make([]Comment, 0, len(a.Comments))
 			for _, comment := range a.Comments {
-				if a.HostedReportReadMisses > 0 && comment.User.ID == a.Bot.ID && strings.Contains(comment.Body, "qip-agent-result:v1") {
-					a.HostedReportReadMisses--
+				if a.PilotReportReadMisses > 0 && comment.User.ID == a.Bot.ID && strings.Contains(comment.Body, "qip-agent-result:v1") {
+					a.PilotReportReadMisses--
 					continue
 				}
 				visible = append(visible, comment)
@@ -178,9 +178,6 @@ func (a *testAPI) serve(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		for i := range a.Runs {
 			if a.Runs[i].ID != id {
-				continue
-			}
-			if len(parts) == 3 && parts[1] == "attempts" && strconv.Itoa(a.Runs[i].RunAttempt) != parts[2] {
 				continue
 			}
 			if len(parts) > 1 && parts[1] == "cancel" {
@@ -275,5 +272,5 @@ func (a *testAPI) adapter(t *testing.T) *GitHubAdapter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &GitHubAdapter{Client: client, Store: NewEngineeringCommentStore(client, a.Repository, 1, EngineeringAuthors{Actions: a.Bot}, "task"), Task: Seed{TaskID: "task", Repository: a.Repository, IssueNumber: 1, BaseSHA: a.CurrentSHA, TrustedSHA: a.CurrentSHA, Requirements: "Repair behavior", ScopePaths: []string{"engine/"}}, DefaultBranch: "main", WorkflowID: 42, AllowedActors: func(_ context.Context) (string, error) { return "alice", nil }}
+	return &GitHubAdapter{Client: client, Store: NewCommentStore(client, a.Repository, 1, a.Bot.ID, "task"), Task: Seed{TaskID: "task", Repository: a.Repository, IssueNumber: 1, BaseSHA: a.CurrentSHA, TrustedSHA: a.CurrentSHA, Requirements: "Repair behavior", ScopePaths: []string{"engine/"}}, DefaultBranch: "main", WorkflowID: 42, AllowedActors: func(_ context.Context) (string, error) { return "alice", nil }}
 }

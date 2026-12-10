@@ -13,9 +13,9 @@ import (
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/agentsignature"
 )
 
-func TestNativeCLISignsSealedHostedFromObservedAuthorAndReviewerUsage(t *testing.T) {
+func TestNativeCLISignsSealedPilotFromObservedAuthorAndReviewerUsage(t *testing.T) {
 	cli := newNativeCLI(t)
-	_, checkpoint := actionStartHosted(t, cli.api)
+	_, checkpoint := actionStartPilot(t, cli.api)
 	_, artifact := sealFixture(t, *checkpoint, "blocked", "No product response.\nOutcome: blocked")
 	usage := t.TempDir()
 	write := func(path string, data []byte) {
@@ -35,18 +35,18 @@ func TestNativeCLISignsSealedHostedFromObservedAuthorAndReviewerUsage(t *testing
 {"generation_sha256":%q,"requested_model":"openai/gpt-6","served_model":"openai/gpt-6-runtime","input_tokens":12200,"cached_input_tokens":200,"output_tokens":2900,"cost_usd":0.041},
 {"generation_sha256":%q,"requested_model":"openai/terra","served_model":"openai/terra-runtime","input_tokens":2000,"cached_input_tokens":1000,"output_tokens":100,"cost_usd":0.001}]}`, strings.Repeat("a", 64), strings.Repeat("b", 64)))
 	cmd := exec.Command(cli.binary, "seal")
-	cmd.Env = []string{"AGENT_CHECKPOINT_PATH=" + checkpointPath, "AGENT_HOSTED_ARTIFACT_DIR=" + artifact, "AGENT_HOSTED_USAGE_DIR=" + usage}
+	cmd.Env = []string{"AGENT_CHECKPOINT_PATH=" + checkpointPath, "AGENT_PILOT_ARTIFACT_DIR=" + artifact, "AGENT_PILOT_USAGE_DIR=" + usage}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seal: %v\n%s", err, out)
 	}
-	result, err := LoadHostedResult(artifact)
+	result, err := LoadPilotResult(artifact)
 	const expected = "<sub>🤖 openai/gpt-6-runtime in=13k cached=1.2k out=3k usd=0.042</sub>"
 	if err != nil || result.Signature == nil || result.Signature.Line() != expected {
-		t.Fatalf("expected %s from the sealed hosted usage, got %+v (%v)", expected, result.Signature, err)
+		t.Fatalf("expected %s from the sealed pilot usage, got %+v (%v)", expected, result.Signature, err)
 	}
 }
 
-func signedHostedFixture(t *testing.T, checkpoint Checkpoint, status, summary string, signature agentsignature.Signature) HostedResult {
+func signedPilotFixture(t *testing.T, checkpoint Checkpoint, status, summary string, signature agentsignature.Signature) PilotResult {
 	t.Helper()
 	result, dir := sealFixture(t, checkpoint, status, summary)
 	result.Signature = &signature
@@ -54,69 +54,25 @@ func signedHostedFixture(t *testing.T, checkpoint Checkpoint, status, summary st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "hosted-result.json"), data, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "pilot-result.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err = LoadHostedResult(dir)
+	result, err = LoadPilotResult(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return result
 }
 
-func TestFailedHostedWorkerSignsItsIssueResultOnce(t *testing.T) {
+func TestPilotIssueSignaturesPersistAcrossDecisionsAndCallbackRetries(t *testing.T) {
 	api := testGitHubServer(t)
-	cfg, checkpoint := actionStartHosted(t, api)
-	cfg = actionHostedComplete(api, cfg, HostedResult{Checkpoint: *checkpoint})
-	cfg.Payload.WorkflowRun.Conclusion, api.Runs[0].Conclusion = "failure", "failure"
-	api.Artifacts[0]["name"] = "agent-hosted-metrics-500-1"
-	cfg.HostedMetricsDir = t.TempDir()
-	data := `{"workflow":"fix-issue","task_id":"qip-1","profile":{"Model":"openrouter/openai/author","Effort":"high"},
-"api_equivalent_usd":98,"openrouter":{"attempts":1,"generations":[
-{"generation_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-"requested_model":"openai/author","served_model":"openai/served","input_tokens":1200,
-"cached_input_tokens":200,"output_tokens":10,"cost_usd":0.002}]}}`
-	if err := os.WriteFile(filepath.Join(cfg.HostedMetricsDir, hostedMetricsFile), []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	route := actionCall(t, "route", cfg)
-	actionCall(t, "control", cfg)
-	actionCall(t, "control", cfg)
-
-	if got := route.Outputs["metrics_artifact_id"]; got != "800" {
-		t.Errorf("metrics artifact ID = %q, want 800", got)
-	}
-	const marker = "<!-- qip-agent-result:v1 1 500 1 -->"
-	const footer = "<sub>🤖 openai/served in=1k cached=200 out=10 usd=0.002</sub>"
-	count := 0
-	for _, comment := range api.Comments {
-		if !strings.Contains(comment.Body, marker) {
-			continue
-		}
-		count++
-		if !strings.HasSuffix(comment.Body, marker+"\n\n"+footer) {
-			t.Errorf("worker result does not end with %s: %s", footer, comment.Body)
-		}
-	}
-	if count != 1 {
-		t.Errorf("worker result count = %d, want 1", count)
-	}
-	state := actionReadState(t, api)
-	if !canRetryExecution(state, &state.Executions[0]) {
-		t.Errorf("signed environment failure cannot be retried: %+v", state.Decisions)
-	}
-}
-
-func TestHostedIssueSignaturesPersistAcrossDecisionsAndCallbackRetries(t *testing.T) {
-	api := testGitHubServer(t)
-	cfg, checkpoint := actionStartHosted(t, api)
+	cfg, checkpoint := actionStartPilot(t, api)
 	input := int64(1100)
 	firstSignature := agentsignature.Signature{Model: "openai/gpt-6", Effort: "high", Input: &input}
-	first := signedHostedFixture(t, *checkpoint, "needs-human", "## Outcome\n\n- **Probe:** `a_b`\n\n**Question:** Which environment variable supplied each reported value?\n\n<!-- qip-agent-result:v1 1 555 1 -->\nOutcome: needs-human", firstSignature)
-	cfg = actionHostedComplete(api, cfg, first)
+	first := signedPilotFixture(t, *checkpoint, "needs-human", "Should the input be rejected?\nOutcome: needs-human", firstSignature)
+	cfg = actionPilotComplete(api, cfg, first)
 	api.Comments = append(api.Comments, Comment{ID: 99, User: GitHubUser{ID: 22, Login: "other-user", Type: "User"}, Body: "<!-- qip-agent-result:v1 1 500 1 -->"})
-	api.HostedReportReadMisses = 1
+	api.PilotReportReadMisses = 1
 	if result := actionCall(t, "control", cfg); result.Result.Disposition != "recovery-required" {
 		t.Fatal("the controller claimed confirmation before GitHub returned the result comment", result)
 	}
@@ -134,14 +90,6 @@ func TestHostedIssueSignaturesPersistAcrossDecisionsAndCallbackRetries(t *testin
 	if idx < 0 {
 		t.Fatal("signed issue result is missing")
 	}
-	body := api.Comments[idx].Body
-	if !strings.HasPrefix(body, "## Agent needs input\n\nWhich environment variable supplied each reported value?\n\nAnswer with `/agent answer ") {
-		t.Fatalf("question and reply command missing from the start of the comment: %s", body)
-	}
-	if !strings.Contains(body, "## Outcome\n\n- **Probe&#58;** `a_b`") ||
-		strings.Contains(body, "<!-- qip-agent-result:v1 1 555 1 -->") {
-		t.Fatalf("unexpected formatting or worker-supplied marker in result comment: %s", body)
-	}
 	edited := agentsignature.Strip(api.Comments[idx].Body) + "\n\nMaintainer note."
 	api.Comments[idx].Body = edited
 	actionCall(t, "control", cfg)
@@ -153,10 +101,10 @@ func TestHostedIssueSignaturesPersistAcrossDecisionsAndCallbackRetries(t *testin
 	q := state.Decisions[0]
 	cfg = actionComment(api, cfg, 11, "bob", fmt.Sprintf("/agent answer %s %d %d Reject it.", q.ID, q.Version, q.ContractVersion))
 	actionCall(t, "control", cfg)
-	cfg, checkpoint = actionHostedWorker(t, api, cfg)
+	cfg, checkpoint = actionPilotWorker(t, api, cfg)
 	secondSignature := agentsignature.Signature{Model: "openai/gpt-6", Input: &input}
-	second := signedHostedFixture(t, *checkpoint, "blocked", "The preview no longer serves requests.\nOutcome: blocked", secondSignature)
-	cfg = actionHostedComplete(api, cfg, second)
+	second := signedPilotFixture(t, *checkpoint, "blocked", "The preview no longer serves requests.\nOutcome: blocked", secondSignature)
+	cfg = actionPilotComplete(api, cfg, second)
 	actionCall(t, "control", cfg)
 	if api.Comments[idx] != saved {
 		t.Fatal("a later result rewrote the previous run's signature")
@@ -176,29 +124,14 @@ func TestHostedIssueSignaturesPersistAcrossDecisionsAndCallbackRetries(t *testin
 	if count != 2 {
 		t.Fatalf("expected one issue result per stopped run, got %d", count)
 	}
-	for _, comment := range api.Comments {
-		if strings.Contains(comment.Body, "preview no longer serves") && (!strings.Contains(comment.Body, "/agent retry") || strings.Contains(comment.Body, "/agent answer")) {
-			t.Fatalf("blocked report should explain recovery: %s", comment.Body)
-		}
-	}
-	before := len(api.Runs)
-	setCanonicalCommentTime(t, api, "2026-11-06T09:59:59Z")
-	actionCall(t, "control", actionComment(api, cfg, 30, "bob", "/agent retry"))
-	if len(api.Runs) != before+1 {
-		t.Fatal("retry did not start a worker after the verification blocker")
-	}
-	if got := hostedAnswers(actionReadState(t, api)); len(got) != 1 {
-		t.Fatalf("technical retry entered product answer history: %+v", got)
-	}
-
 }
 
-func TestHostedFixedSignatureBindsArtifactAuthorizationAndDraftReceipt(t *testing.T) {
+func TestPilotFixedSignatureBindsArtifactAuthorizationAndDraftReceipt(t *testing.T) {
 	api := testGitHubServer(t)
-	cfg, checkpoint := actionStartHosted(t, api)
+	cfg, checkpoint := actionStartPilot(t, api)
 	signature := agentsignature.Signature{Model: "openai/gpt-6", Effort: "high"}
-	result := signedHostedFixture(t, *checkpoint, "author-reported-fixed", "Verified the change.\nOutcome: fixed", signature)
-	cfg = actionHostedComplete(api, cfg, result)
+	result := signedPilotFixture(t, *checkpoint, "author-reported-fixed", "Verified the change.\nOutcome: fixed", signature)
+	cfg = actionPilotComplete(api, cfg, result)
 	actionCall(t, "control", cfg)
 	for _, comment := range api.Comments {
 		if strings.Contains(comment.Body, "<sub>🤖 ") {
@@ -209,11 +142,11 @@ func TestHostedFixedSignatureBindsArtifactAuthorizationAndDraftReceipt(t *testin
 	cfg.Inputs = map[string]string{"issue": "1", "candidate_run": "500", "candidate_attempt": "1"}
 	wrong := result
 	wrong.Signature = &agentsignature.Signature{Model: "other/model"}
-	cfg.HostedResult = &wrong
+	cfg.PilotResult = &wrong
 	if _, err := RunAction(context.Background(), "publish", cfg); err == nil {
 		t.Fatal("publication authorized an edited signature")
 	}
-	cfg.HostedResult = &result
+	cfg.PilotResult = &result
 	var authorized agentsignature.Signature
 	issued := actionCall(t, "publish", cfg)
 	if err := json.Unmarshal([]byte(issued.Outputs["result_signature"]), &authorized); err != nil || authorized.Line() != signature.Line() {
@@ -222,8 +155,8 @@ func TestHostedFixedSignatureBindsArtifactAuthorizationAndDraftReceipt(t *testin
 	if issued.Outputs["report_sha256"] != result.ReportSHA256 {
 		t.Fatal("publication lost the authorized author report hash", issued)
 	}
-	sha, branch := strings.Repeat("b", 40), hostedBranch(1, checkpoint.Run)
-	cfg.HostedPublication = &HostedPublication{Number: 10, SHA: sha, Branch: branch}
+	sha, branch := strings.Repeat("b", 40), pilotBranch(1, checkpoint.Run)
+	cfg.PilotPublication = &PilotPublication{Number: 10, SHA: sha, Branch: branch}
 	body := "Closes #1\n\n<!-- qip-fix:1:500:1 -->"
 	api.DraftPullRequest = map[string]any{"number": 10, "state": "open", "draft": true, "body": body,
 		"head": map[string]any{"ref": branch, "sha": sha, "repo": map[string]any{"full_name": api.Repository}},

@@ -23,23 +23,23 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("usage: agent-follow [--preview]")
 	}
-	if os.Getenv("AGENT_ENABLED") != "true" || os.Getenv("AGENT_MODE") != "hosted" {
-		return fmt.Errorf("automatic follow-up requires AGENT_ENABLED=true and AGENT_MODE=hosted")
+	if os.Getenv("AGENT_ENABLED") != "true" || os.Getenv("AGENT_MODE") != "pilot" {
+		return fmt.Errorf("automatic follow-up requires AGENT_ENABLED=true and AGENT_MODE=pilot")
 	}
 	pull, err := fixer.PositiveID(os.Getenv("INPUT_PULL_REQUEST"))
 	if err != nil {
 		return fmt.Errorf("INPUT_PULL_REQUEST must be a positive pull request number")
 	}
-	token := os.Getenv("GITHUB_TOKEN")
-	if token == "" {
-		return fmt.Errorf("automatic follow-up requires GITHUB_TOKEN")
+	token, reader := os.Getenv("GITHUB_TOKEN"), os.Getenv("AGENT_VARIABLES_READ_TOKEN")
+	if token == "" || reader == "" {
+		return fmt.Errorf("automatic follow-up requires GITHUB_TOKEN and AGENT_VARIABLES_READ_TOKEN")
 	}
 	repo := os.Getenv("GITHUB_REPOSITORY")
-	client, err := fixer.EngineeringClientFromEnv(repo, token, "")
+	client, err := fixer.NewGitHubClient(repo, token, nil, "")
 	if err != nil {
 		return err
 	}
-	variables, err := fixer.EngineeringVariables(repo, "", false)
+	variables, err := fixer.NewGitHubClient(repo, reader, nil, "")
 	if err != nil {
 		return err
 	}

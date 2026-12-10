@@ -20,7 +20,7 @@ var words = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]{3,}`)
 var links = regexp.MustCompile(`\]\(([^)#?]+)(?:[?#][^)]*)?\)`)
 var stopWords = map[string]bool{"this": true, "that": true, "with": true, "from": true, "when": true, "then": true, "into": true, "have": true, "should": true, "using": true, "user": true, "issue": true, "change": true, "changes": true, "the": true, "file": true, "src": true, "components": true, "component": true, "schemas": true, "runtime": true, "catalog": true, "help": true, "docs": true, "readme": true, "main": true, "java": true, "tsx": true, "json": true, "typescript": true, "function": true, "const": true, "return": true, "import": true, "export": true, "class": true, "public": true, "private": true, "string": true, "boolean": true, "false": true, "true": true}
 
-func splitIdentifierWords(s string) string {
+func terms(s string) []string {
 	// Split identifiers as well as path and prose words.
 	var split strings.Builder
 	var prev rune
@@ -31,13 +31,9 @@ func splitIdentifierWords(s string) string {
 		split.WriteRune(r)
 		prev = r
 	}
-	return split.String()
-}
-
-func terms(s string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, w := range words.FindAllString(splitIdentifierWords(s), -1) {
+	for _, w := range words.FindAllString(split.String(), -1) {
 		w = strings.ToLower(w)
 		if !stopWords[w] && !seen[w] {
 			seen[w] = true
@@ -58,10 +54,6 @@ func buildOnly(paths []string) bool {
 		}
 	}
 	return true
-}
-
-func isPatchChange(line string) bool {
-	return (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")) && !strings.HasPrefix(line, "+++") && !strings.HasPrefix(line, "---")
 }
 
 // retrieve searches only Git objects at the documentation revision.
@@ -87,7 +79,7 @@ func retrieve(git func(...string) ([]byte, error), sha string, changed []string,
 	// Identifiers from changed lines are useful, but common prose and imports are noisy.
 	var changedLines strings.Builder
 	for _, line := range strings.Split(diff, "\n") {
-		if isPatchChange(line) {
+		if (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")) && !strings.HasPrefix(line, "+++") && !strings.HasPrefix(line, "---") {
 			changedLines.WriteString(line)
 			changedLines.WriteByte(' ')
 		}

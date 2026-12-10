@@ -3,13 +3,10 @@ package experimentruntime
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 )
-
-var ErrNoAssistantText = errors.New("runtime events contain no assistant message text")
 
 // FinalText returns the last recorded assistant message, not proof of task completion.
 func FinalText(reader io.Reader, runtime string) (string, error) {
@@ -60,7 +57,7 @@ func FinalText(reader io.Reader, runtime string) (string, error) {
 		}
 	}
 	if strings.TrimSpace(text.String()) == "" {
-		return "", ErrNoAssistantText
+		return "", fmt.Errorf("runtime events contain no assistant message text")
 	}
 	return text.String(), nil
 }

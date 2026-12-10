@@ -114,28 +114,28 @@ node "$2"
 const javaProbe = `import java.security.Security;
 import javax.net.ssl.SSLContext;
 class SecurityProbe {
-	public static void main(String[] args) throws Exception {
-		if (Security.getProviders().length < 5 || Security.getProvider("SUN") == null) throw new IllegalStateException("Java security providers unavailable");
-		var context=SSLContext.getDefault();
-		System.out.println("Java security providers="+Security.getProviders().length+" TLS="+context.getProtocol());
-	}
+ public static void main(String[] args) throws Exception {
+  if (Security.getProviders().length < 5 || Security.getProvider("SUN") == null) throw new IllegalStateException("Java security providers unavailable");
+  var context=SSLContext.getDefault();
+  System.out.println("Java security providers="+Security.getProviders().length+" TLS="+context.getProtocol());
+ }
 }
 `
 const browserProbe = `const fs = require('node:fs/promises');
 const { chromium } = require(process.env.PROBE_E2E_MODULES+'/@playwright/test');
 (async () => {
-	const browser = await chromium.launch({headless:true});
-	try {
-		const page = await browser.newPage({viewport:{width:1440,height:1000}});
-		const response=await page.goto(process.env.PROBE_UI_URL,{waitUntil:'networkidle',timeout:45000});
-		if (!response || response.status() !== 200) throw new Error('Allocated UI route is not HTTP 200');
-		await page.getByText('Chains',{exact:true}).first().waitFor({state:'visible',timeout:20000});
-		const text=await page.locator('body').innerText();
-		if (!text.trim() || /502 Bad Gateway|Application error/.test(text)) throw new Error('Allocated UI is not visible');
-		await fs.mkdir(process.env.HOME+'/evidence',{recursive:true});
-		await page.screenshot({path:process.env.HOME+'/evidence/chains.png',fullPage:true});
-		await fs.writeFile(process.env.HOME+'/evidence/browser.json',JSON.stringify({url:page.url(),status:response.status(),title:await page.title(),visibleChains:true},null,2));
-		console.log('Browser read-only smoke passed: '+page.url());
-	} finally { await browser.close(); }
+ const browser = await chromium.launch({headless:true});
+ try {
+  const page = await browser.newPage({viewport:{width:1440,height:1000}});
+  const response=await page.goto(process.env.PROBE_UI_URL,{waitUntil:'networkidle',timeout:45000});
+  if (!response || response.status() !== 200) throw new Error('Allocated UI route is not HTTP 200');
+  await page.getByText('Chains',{exact:true}).first().waitFor({state:'visible',timeout:20000});
+  const text=await page.locator('body').innerText();
+  if (!text.trim() || /502 Bad Gateway|Application error/.test(text)) throw new Error('Allocated UI is not visible');
+  await fs.mkdir(process.env.HOME+'/evidence',{recursive:true});
+  await page.screenshot({path:process.env.HOME+'/evidence/chains.png',fullPage:true});
+  await fs.writeFile(process.env.HOME+'/evidence/browser.json',JSON.stringify({url:page.url(),status:response.status(),title:await page.title(),visibleChains:true},null,2));
+  console.log('Browser read-only smoke passed: '+page.url());
+ } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 `

@@ -24,7 +24,7 @@ func documentationCommand(ctx context.Context, client *docgithub.Client, actor, 
 }
 
 func handleDocumentationCommand(ctx context.Context, repository, actor, reason string, reply bool) error {
-	client, err := githubRepository(repository)
+	client, err := github(repository)
 	if err != nil {
 		return err
 	}
@@ -40,13 +40,7 @@ func handleDocumentationCommand(ctx context.Context, repository, actor, reason s
 		if err != nil || run <= 0 {
 			return fmt.Errorf("invalid documentation command run identity")
 		}
-		hold := docgithub.ReviewHold{Reason: reason}
-		if related := os.Getenv("DOCS_RELATED"); related != "" && related != "null" {
-			if err := json.Unmarshal([]byte(related), &hold); err != nil || hold.Reason != reason {
-				return fmt.Errorf("documentation skip details do not match the reason")
-			}
-		}
-		return docgithub.ReplyToDocumentationCommand(ctx, client, command, hold, run)
+		return docgithub.ReplyToDocumentationCommand(ctx, client, command, reason, run)
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"authorized": command.Issue > 0, "issue": command.Issue})
 }

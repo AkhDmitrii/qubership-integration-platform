@@ -1,34 +1,10 @@
-# Local engineering workflow
+# Local agent workflow
 
-The default local workflow, `fix-issue`, uses the repository's skill of the same name. One author runs the tests and delegates native reviews. The assignment includes the configured criteria, consumers, scenarios, and check commands alongside the task file. Jev runs separately during pre-ready triage and documentation review.
+New engineering runs use the repository's `fix-issue` skill. One author runs the tests and delegates native reviews. The assignment includes the configured criteria, consumers, scenarios, and check commands alongside the task file. Jev runs separately during pre-ready triage and documentation review.
 
-Local work uses Codex. For engineering runs on GitHub Actions, set `AGENT_MODE=hosted` to run OpenCode through OpenRouter and publish the PR from a separate job. See [Engineering on GitHub Actions](GITHUB-ACTIONS.md).
+The GitHub worker defaults to fake mode. The [hosted pilot](HOSTED-PILOT.md) selects OpenCode with OpenRouter and delivers a draft PR from a separate publication job. Local work uses Codex. Set `task_kind: "documentation"` for the existing [documentation cycle](DOCUMENTATION-CYCLE.md). Historical engineering runs can explicitly select the [staged workflow](WORK-CYCLE-STAGED.md); its JSON transitions and evidence-path gates do not run in the agent workflow.
 
-Set `task_kind` to `documentation` for the [documentation cycle](DOCUMENTATION-CYCLE.md). To reproduce an archived engineering run, use its original source revision and see the [staged workflow](WORK-CYCLE-STAGED.md) if the run selected `workflow: "staged"`.
-
-## Run configuration
-
-Use a clean, dedicated worktree, a task directory containing `task.md`, and a new output directory outside both. Set absolute paths for `workspace`, `task_directory`, `output_directory`, and `runtime_binary`. Use a native Codex executable and set `runtime_version` to its version. Provide the author profile, subscription login, and product environment. The following fragment explicitly sets the reviewer profile to the default used in the `fix-issue` workflow.
-
-```json
-{
-  "workflow": "fix-issue",
-  "profile": {"Runtime": "codex", "Model": "gpt-6-luna", "Effort": "high"},
-  "review_profile": {"Runtime": "codex", "Model": "gpt-6-luna", "Effort": "xhigh"}
-}
-```
-
-Launch a prepared job with:
-
-```bash
-go -C tools/autonomous-fixer run ./cmd/work /absolute/path/to/config.json
-```
-
-The author saves its outcome and evidence locally. `author-reported-fixed` records the author's assessment.
-
-## Legacy `agent` workflow
-
-Select `workflow: "agent"` to reproduce the controller-managed local workflow.
+## Legacy agent workflow
 
 1. The author receives the task, complete selected project instructions, trusted criteria and consumer requirements, and the allocated environment. It chooses how to investigate, reproduce beside a healthy peer, implement, and test. It can reference original issue images, attachments, prior notes, and preflight records. Those sources establish context; they do not establish a new measurement.
 2. The controller runs configured managed static checks. A failed check returns its logs to the author. Successful checks can be reused when their source, toolchain, configuration, and dependency inputs match.
@@ -42,9 +18,23 @@ When a blocked verification already contains complete fresh evidence and all man
 
 `verified` records a completed controller cycle and positive independent assessments. It is not a proof that the models detected every possible defect. Selecting adequate scenarios and interpreting real product behavior remain engineering responsibilities.
 
-### Legacy workflow configuration
+## Configuration
 
-When reproducing an archived `agent` run, reuse its runtime and model catalog, profiles, `context`, trusted requirements, and environment configuration. Set a new output directory outside the checkout.
+Use the existing `workspace`, `task_directory`, `output_directory`, runtime/model catalog, profiles, `context`, trusted requirements, and environment configuration. The output directory must be new and outside the checkout. For example, the relevant selections are:
+
+```json
+{
+  "workflow": "agent",
+  "profile": {"Runtime": "codex", "Model": "gpt-6-luna", "Effort": "high"},
+  "review_profile": {"Runtime": "codex", "Model": "gpt-6.1-terra", "Effort": "medium"}
+}
+```
+
+This fragment is not a complete launch configuration or authorization to start a model. Launch a prepared job with:
+
+```bash
+go -C tools/autonomous-fixer run ./cmd/work /absolute/path/to/config.json
+```
 
 The caller allocates the product environment and checks readiness. The controller does not reset the cluster, delete unrelated data, or provision another environment during final verification. Preserve caches and record preparation separately from native model time.
 
@@ -52,20 +42,11 @@ The caller allocates the product environment and checks readiness. The controlle
 
 Set `author_helper_profile` to a Codex profile to let the author ask focused source questions during its first turn or a repair. Use a direct native Codex executable as `runtime_binary` on Linux. Each requested helper gets a fresh read-only copy of the current source and selected task attachments. Helper commands have no network access. The author owns edits and live checks. `work-metrics` counts helper invocations under their author turn.
 
-Set `verification_scenarios` to identify separate required cases within a criterion and consumer pair.
-Give each case an `id`, `criterion_id`, `consumer`, and `description` that names the entry path and expected behavior.
-A pair without explicit cases has one default case.
-Each required check outside `static_checks` also has a verification case.
-The final verifier cites fresh evidence from the checkout or its attempt evidence directory.
-It can copy relevant fresh artifacts from elsewhere into that directory.
-Task attachments and candidate source provide context.
-The controller records a corrected path when a missing absolute citation has the exact same run, stage, and relative file path as an existing fresh artifact.
-A new data token helps distinguish attempts.
-The verifier records the data it used and can adapt the token to fixture constraints.
+Set `verification_scenarios` to identify separate required cases within a criterion and consumer pair. Give each case an `id`, `criterion_id`, `consumer`, and `description` that names the entry path and expected behavior. A pair without explicit cases has one default case. Each required check outside `static_checks` also has a verification case. The final verifier cites fresh evidence from the checkout or its attempt evidence directory. It can copy relevant fresh artifacts from elsewhere into that directory. Task attachments and candidate source provide context. The controller records a corrected path when a missing absolute citation has the exact same run, stage, and relative file path as an existing fresh artifact. A new data token helps distinguish attempts. The verifier records the data it used and can adapt the token to fixture constraints.
 
-The [Jev engineering policy](JEV-ENGINEERING.md) describes the standalone pre-ready check and the archived experiments that used engineering triage.
+The [Jev engineering policy](JEV-ENGINEERING.md) supports a standalone pre-ready check and optional advice on final verification observations. A coverage audit can record predictions or trigger a focused verifier recheck. The control arm omits the policy. The treatment can disable legacy intake, review, and failure routing while enabling the coverage audit. Documentation routing uses its own policy.
 
-### Native continuity and records
+## Native continuity and records
 
 The author has one private native home and an explicit session ID. Repairs use that ID through Codex `exec resume` or OpenCode's explicit session option, not `--last`. Repairs receive feedback and current context changes instead of the full project packet again. Review and final-verification sessions have separate homes. Credentials are copied only for execution and removed afterward.
 
@@ -75,11 +56,11 @@ Each invocation records its prompt, profile, native command/events, completion s
 
 Each author turn archives its cumulative native history. `session.json` links it to the previous author archive. Usage accounting verifies the per-request prefix and counts only new requests; it never charges the entire history again. A missing or inconsistent baseline leaves cost incomplete, while known costs remain visible. API-equivalent estimates remain distinct from subscription charges and operator overhead.
 
-Author continuation works within a running job. Resumption in a new output directory is available for staged verification. Keep the saved checkout, native history, and reports when a job stops.
+Author continuation works within a running job. Cross-output-directory resumption of the new workflow is not implemented; it is rejected before starting work. Historical staged verification resumption remains available explicitly. Keep the saved checkout, native history, and reports when a job stops.
 
 ## Local validation
 
-Unit and subprocess tests cover natural author prose with external source references, same-session repair, independent profiles, dynamic review, real static failures, final verification, interrupted/unusable runtime outcomes, and usage across resumed turns. These controller changes need no product end-to-end case: their module tests reach the actual runtime/driver seam. Product fixes still follow the repository's end-to-end policy.
+Unit and subprocess tests cover natural author prose with external source references, same-session repair, independent profiles, dynamic review, real static failures, final verification, interrupted/unusable runtime outcomes, and usage across resumed turns. These controller changes need no product E2E case: their module tests reach the actual runtime/driver seam. Product fixes still follow the repository's E2E policy.
 
 ## Keep the UI preview across stages
 

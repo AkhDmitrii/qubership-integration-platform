@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/docgithub"
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/fixer"
@@ -93,12 +92,9 @@ func claimSchedule(ctx context.Context, prepared, basis, actor string) error {
 }
 
 func schedulerAttempt(plan docgithub.Plan) (docgithub.ScheduledAttempt, error) {
-	branch := "refs/heads/" + plan.DefaultBranch
-	workflow, sameRepo := strings.CutPrefix(os.Getenv("GITHUB_WORKFLOW_REF"), plan.Repository+"/")
-	path, sameBranch := strings.CutSuffix(workflow, "@"+branch)
+	workflow := fmt.Sprintf("%s/.github/workflows/agent-docs-schedule.yaml@refs/heads/%s", plan.Repository, plan.DefaultBranch)
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != plan.Repository ||
-		os.Getenv("GITHUB_REF") != branch || !sameRepo || !sameBranch ||
-		!docgithub.IsScheduleWorkflow(os.Getenv("GITHUB_EVENT_NAME"), path) {
+		os.Getenv("GITHUB_WORKFLOW_REF") != workflow {
 		return docgithub.ScheduledAttempt{}, fmt.Errorf("the default-branch documentation scheduler is required")
 	}
 	attempt := workflowAttempt(plan.Repository)

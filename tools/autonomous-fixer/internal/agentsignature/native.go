@@ -190,7 +190,6 @@ func cleanIdentity(value Identity) Identity {
 	return value
 }
 
-// editorconfig-checker-disable: preserve Python indentation.
 const readOpenCodeEvidence = `import json, sqlite3, sys
 from pathlib import Path
 db = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
@@ -212,8 +211,6 @@ for row in db.execute('SELECT ' + projection + ' FROM session_v2 ORDER BY id'):
 print(json.dumps({"parent_known":"parent_id" in columns,"sessions":data}, allow_nan=False))
 db.close()
 `
-
-// editorconfig-checker-enable
 
 func readOpenCodeStage(dir, id string) (Identity, []nativeSession, error) {
 	const db = "home/data/opencode/opencode.db"

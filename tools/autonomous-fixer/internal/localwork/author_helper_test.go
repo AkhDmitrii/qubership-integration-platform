@@ -111,8 +111,8 @@ func TestAuthorHelperRunsOnAReadOnlyCopyWithItsOwnProfile(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
 case "$1" in
-	--version) echo 'fixture runtime'; exit ;;
-	sandbox) test -z "${KUBECONFIG+x}"; exec git rev-parse HEAD ;;
+  --version) echo 'fixture runtime'; exit ;;
+  sandbox) test -z "${KUBECONFIG+x}"; exec git rev-parse HEAD ;;
 esac
 test -z "${KUBECONFIG+x}"
 test "$(cat engine/code.txt)" = candidate

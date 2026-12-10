@@ -66,7 +66,7 @@ func TestRestoreCommandsAreBounded(t *testing.T) {
 }
 
 func TestCleanupRunTokenMatchesE2E(t *testing.T) {
-	for _, token := range []string{"hosted-0001", "123456", "ABC123", "abcde", "abcdefg"} {
+	for _, token := range []string{"pilot-0001", "123456", "ABC123", "abcde", "abcdefg"} {
 		r := Registry{Context: "docker-desktop", Namespace: "cip-e2e", NamespaceUID: "uid", RunToken: token}
 		if _, e := CleanupPlan(r); e == nil {
 			t.Fatal("invalid e2e token accepted", token)

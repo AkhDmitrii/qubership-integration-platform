@@ -14,10 +14,12 @@ import (
 )
 
 func (c *controller) plan(ctx context.Context, book ledger, seen map[string]bool) (agentci.RepairPlan, bool, error) {
-	snapshot, err := agentci.ReadPullRequestSnapshot(ctx, c.client, c.pr.Base.Ref, c.pr.Head.SHA, c.pr.MergeSHA, c.options.RequiredChecks)
+	required, diagnostics := agentci.Required(ctx, c.client, c.pr.Base.Ref, c.options.RequiredChecks)
+	snapshot, err := agentci.Read(ctx, c.client, c.pr.Head.SHA, c.pr.MergeSHA, required)
 	if err != nil {
 		return agentci.RepairPlan{}, false, err
 	}
+	snapshot.Diagnostics = append(snapshot.Diagnostics, diagnostics...)
 	plan, err := agentci.PlanRepair(ctx, c.client, snapshot)
 	if err != nil {
 		return plan, false, err
@@ -31,13 +33,10 @@ func (c *controller) plan(ctx context.Context, book ledger, seen map[string]bool
 		if len(snapshot.Diagnostics) > 0 || slices.ContainsFunc(checks, func(check agentci.Check) bool {
 			return !waiting && (check.Status == "unknown" || check.Status == "cancelled")
 		}) {
-			plan.Human = append(plan.Human, "GitHub did not provide enough CI evidence for an automatic repair. Inspect the failed or incomplete checks.")
+			plan.Human = append(plan.Human, "GitHub did not provide enough CI evidence for an automatic repair. Check the current CI observation if the failure persists.")
 		}
 	} else {
 		var seenInputs []autorequest.Failure
-		for key := range seen {
-			seenInputs = append(seenInputs, autorequest.Failure{Key: key})
-		}
 		for _, item := range book.requests {
 			if item.request.Head == c.pr.Head.SHA {
 				for _, prior := range item.request.Failures {
@@ -49,7 +48,7 @@ func (c *controller) plan(ctx context.Context, book ledger, seen map[string]bool
 		}
 		filtered := plan.Failures[:0]
 		for _, failure := range plan.Failures {
-			if slices.ContainsFunc(seenInputs, func(prior autorequest.Failure) bool {
+			if seen[failure.Key] || slices.ContainsFunc(seenInputs, func(prior autorequest.Failure) bool {
 				return plan.MatchesFailure(failure, prior)
 			}) {
 				continue
@@ -77,7 +76,7 @@ func (c *controller) plan(ctx context.Context, book ledger, seen map[string]bool
 	slices.Sort(plan.Human)
 	plan.Human = slices.Compact(plan.Human)
 	var note strings.Builder
-	fmt.Fprintf(&note, "### CI needs a maintainer check\n\n[Checks for `%s`](https://github.com/%s/pull/%d/checks?sha=%s)\n", c.pr.Head.SHA[:12], c.repo.FullName, c.pr.Number, c.pr.Head.SHA)
+	fmt.Fprintf(&note, "### CI needs a maintainer check\n\nPR head `%s`\n", c.pr.Head.SHA)
 	for _, line := range plan.Human {
 		fmt.Fprintf(&note, "\n- %s", markdownText(line))
 	}
@@ -117,7 +116,7 @@ func (c *controller) previousRepair(ctx context.Context, book ledger, plan agent
 	for i := len(book.requests) - 1; i >= 0; i-- {
 		request := book.requests[i]
 		assignment, found := book.assignments[request.id]
-		if !found || book.results[request.id] == "" || !assignment.Automatic {
+		if !found || !book.completed[request.id] || !assignment.Automatic {
 			continue
 		}
 		if !slices.Contains(assignment.FailureKeys, failure.Key) && !slices.ContainsFunc(request.request.Failures, func(prior autorequest.Failure) bool {

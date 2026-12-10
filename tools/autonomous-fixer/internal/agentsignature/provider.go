@@ -53,13 +53,6 @@ func equal[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
-func FromHostedProvider(report openrouterusage.Report, configuredModel string) Signature {
-	if report.Attempts <= 0 || !identifier.MatchString(strings.TrimPrefix(configuredModel, "openrouter/")) {
-		return Signature{}
-	}
-	return signatureFromOpenRouter(report, configuredModel, "", "")
-}
-
 func signatureFromOpenRouter(report openrouterusage.Report, author, observed, observedEffort string) Signature {
 	requested := strings.TrimPrefix(author, "openrouter/")
 	if observed != "" {

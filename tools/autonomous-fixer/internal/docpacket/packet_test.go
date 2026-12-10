@@ -56,12 +56,6 @@ func TestBuildEvidence(t *testing.T) {
 	merge := git("rev-parse", "HEAD")
 	write("help/docs/current.md", "dirty worktree should not appear")
 	c := Config{RepositoryPath: dir, Repository: "owner/repo", DocsRef: merge, Issue: Issue{Number: 170, Title: "test PR", Body: "full issue body", URL: "https://example.test/170", PRs: []PR{{Number: 42, MergeSHA: merge, Target: "main"}}}, DocsPaths: []string{"help/docs/current.md"}, ResolvePRHead: singleCommitPRHead}
-	c.ResolvePRHead = func(ctx context.Context, pr PR) (PRHead, error) {
-		if pr.MergeSHA == merge {
-			return PRHead{SHA: git("rev-parse", "feature"), CommitCount: 1}, nil
-		}
-		return singleCommitPRHead(ctx, pr)
-	}
 	p, r, e := Build(context.Background(), c)
 	if e != nil {
 		t.Fatal(e)
@@ -78,33 +72,6 @@ func TestBuildEvidence(t *testing.T) {
 	if p.Documentation[0].Content != "Current documented behavior\n" {
 		t.Fatal("read dirty documentation")
 	}
-	t.Run("parent with completed child review and no residual implementation", func(t *testing.T) {
-		parent := c
-		parent.Issue.PRs = nil
-		parent.Issue.RelatedDocumentation = []RelatedDocumentation{{
-			Issue: 501, PullRequest: 57, Decision: "needed", Title: "Document the child behavior",
-			Result: "The help page now explains the supported cases.",
-		}}
-
-		packet, report, err := Build(t.Context(), parent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if packet.CanClassify() || len(report.PRs) != 0 || !strings.Contains(packet.Scope, "Remaining documentation scope") ||
-			!strings.Contains(string(packet.Issue), "The help page now explains the supported cases.") {
-			t.Errorf("Build() scope = %q, classifiable = %t, PRs = %v, issue = %s; want residual assessment with the verified child result",
-				packet.Scope, packet.CanClassify(), report.PRs, packet.Issue)
-		}
-	})
-	t.Run("manual help with a truncated supplementary source", func(t *testing.T) {
-		manual := c
-		manual.SourcePaths = []string{"src/main/run.go"}
-		manual.MaxSourceBytes = 1
-		packet, _, err := Build(context.Background(), manual)
-		if err != nil || packet.Complete || !packet.CanClassify() {
-			t.Fatalf("expected verified diff and current help to reach classification: %v, %v", packet.Limitations, err)
-		}
-	})
 	write("tests/only_test.txt", "second PR test body\n")
 	git("add", "tests/only_test.txt")
 	git("commit", "-m", "test-only follow-up")

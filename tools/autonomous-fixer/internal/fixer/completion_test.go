@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-func TestHostedReconcilesCompletedRunOnceWithHumanDispatch(t *testing.T) {
+func TestPilotReconcilesCompletedRunOnceWithHumanDispatch(t *testing.T) {
 	api := testGitHubServer(t)
-	cfg, checkpoint := actionStartHosted(t, api)
+	cfg, checkpoint := actionStartPilot(t, api)
 	sealed, _ := sealFixture(t, *checkpoint, "author-reported-fixed", "Fixed and tested the change.\nOutcome: fixed")
-	callback := actionHostedComplete(api, cfg, sealed)
+	callback := actionPilotComplete(api, cfg, sealed)
 	cfg = callback
 	cfg.EventName = "workflow_dispatch"
 	cfg.Actor, cfg.TriggeringActor = "bob", "bob"
@@ -35,11 +35,11 @@ func TestHostedReconcilesCompletedRunOnceWithHumanDispatch(t *testing.T) {
 	}
 }
 
-func TestHostedReconciliationAuthenticatesWorkerAndOperator(t *testing.T) {
+func TestPilotReconciliationAuthenticatesWorkerAndOperator(t *testing.T) {
 	api := testGitHubServer(t)
-	cfg, checkpoint := actionStartHosted(t, api)
+	cfg, checkpoint := actionStartPilot(t, api)
 	sealed, _ := sealFixture(t, *checkpoint, "author-reported-fixed", "Fixed and tested the change.\nOutcome: fixed")
-	cfg = actionHostedComplete(api, cfg, sealed)
+	cfg = actionPilotComplete(api, cfg, sealed)
 	cfg.EventName = "workflow_dispatch"
 	cfg.Payload.WorkflowRun = WorkflowRun{}
 	cfg.Inputs = map[string]string{"issue": "1", "operation": "reconcile-run", "worker_run": "500", "worker_attempt": "1", "candidate_run": "500", "candidate_attempt": "1"}

@@ -23,8 +23,6 @@ type fixture struct {
 	issue          fixer.Issue
 	origin         string
 	bot            fixer.GitHubUser
-	organization   fixer.GitHubUser
-	readClient     *fixer.GitHubClient
 	state          fixer.Comment
 	permission     string
 	allowlist      string
@@ -43,18 +41,12 @@ type fixture struct {
 	reviewer       fixer.GitHubUser
 	runs           map[int64]fixer.WorkflowRun
 	ciConclusion   string
-	ciAnnotation   string
 	ciRunStatus    string
 	e2eRerunning   bool
 	requiredChecks string
-	variableStatus map[string]int
 }
 
 func revisionFixture(t *testing.T) *fixture {
-	return revisionFixtureForOrganizationBot(t, false)
-}
-
-func revisionFixtureForOrganizationBot(t *testing.T, useOrganizationBot bool) *fixture {
 	t.Helper()
 	repo := fixer.Repository{ID: 10, FullName: "org/repo", DefaultBranch: "main"}
 	user := fixer.GitHubUser{ID: 34, Login: "maintainer", Type: "User"}
@@ -69,16 +61,16 @@ func revisionFixtureForOrganizationBot(t *testing.T, useOrganizationBot bool) *f
 		t.Fatal(err)
 	}
 	originRun := fixer.RunIdentity{RunID: 44, RunAttempt: 1}
-	state.Mode, state.Phase = "hosted", "waiting-ci"
+	state.Mode, state.Phase = "pilot", "waiting-ci"
 	state.Executions = append(state.Executions, fixer.Execution{
-		ID: "work-1", Mode: "hosted", AttemptID: state.Attempt.ID, Generation: 1, ContractVersion: 1,
+		ID: "work-1", Mode: "pilot", AttemptID: state.Attempt.ID, Generation: 1, ContractVersion: 1,
 		TrustedSHA: base, Stage: "work", Status: "completed", Run: &originRun,
 	})
-	state.HostedCandidate = &fixer.HostedCandidate{
+	state.PilotCandidate = &fixer.PilotCandidate{
 		ExecutionID: "work-1", Generation: 1, ContractVersion: 1, Run: originRun, ArtifactID: 21,
 		CandidateSHA256: strings.Repeat("a", 64), ReportSHA256: strings.Repeat("b", 64),
 	}
-	state.HostedPublication = &fixer.HostedPublication{Number: 4, Branch: "agent/fix/3/44-1", SHA: origin}
+	state.PilotPublication = &fixer.PilotPublication{Number: 4, Branch: "agent/fix/3/44-1", SHA: origin}
 	canonical, err := fixer.EncodeStateComment(state)
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +85,7 @@ func revisionFixtureForOrganizationBot(t *testing.T, useOrganizationBot bool) *f
 				Comment: command, Sender: user, Action: "created"},
 		},
 		pr: agentpr.PullRequest{
-			ID: 17, Number: 4, State: "open", Head: agentpr.Ref{SHA: head, Ref: state.HostedPublication.Branch, Repo: repo},
+			ID: 17, Number: 4, State: "open", Head: agentpr.Ref{SHA: head, Ref: state.PilotPublication.Branch, Repo: repo},
 			Base: agentpr.Ref{SHA: base, Ref: repo.DefaultBranch, Repo: repo},
 		},
 		issue: issue, origin: origin, state: fixer.Comment{ID: 50, User: bot, Body: canonical}, bot: bot,
@@ -101,16 +93,9 @@ func revisionFixtureForOrganizationBot(t *testing.T, useOrganizationBot bool) *f
 		comments: []fixer.Comment{}, comparison: "ahead", status: "in_progress", ciRunStatus: "completed", commands: map[int64]fixer.Comment{13: command},
 		commandPull: 4, runs: make(map[int64]fixer.WorkflowRun),
 	}
-	if useOrganizationBot {
-		f.organization = fixer.GitHubUser{ID: 57, Login: "QipAutomation", Type: "User"}
-	}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
-	client, err := fixer.NewEngineeringGitHubClient(repo.FullName, "token", "org-token", f.organization.Login, useOrganizationBot, server.Client(), server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.readClient, err = fixer.NewEngineeringGitHubClient(repo.FullName, "token", "", f.organization.Login, useOrganizationBot, server.Client(), server.URL)
+	client, err := fixer.NewGitHubClient(repo.FullName, "token", server.Client(), server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,19 +108,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	send := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 	p := strings.TrimPrefix(r.URL.Path, "/repos/org/repo")
-	if name, ok := strings.CutPrefix(p, "/actions/variables/"); ok {
-		if status := f.variableStatus[name]; status != 0 {
-			w.WriteHeader(status)
-			return
-		}
-	}
 	switch {
 	case p == "/users/github-actions[bot]":
 		send(f.bot)
-	case p == "/users/"+f.organization.Login:
-		send(f.organization)
-	case p == "/user" && r.Header.Get("Authorization") == "Bearer org-token":
-		send(f.organization)
 	case p == "":
 		send(f.cfg.Payload.Repository)
 	case p == "/pulls/4":
@@ -154,16 +129,13 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply := fixer.Comment{ID: int64(200 + f.writes), User: f.bot, Body: input.Body}
-		if r.Header.Get("Authorization") == "Bearer org-token" {
-			reply.User = f.organization
-		}
 		f.writes++
 		f.comments = append(f.comments, reply)
 		send(reply)
 	case p == "/actions/variables/AGENT_ENABLED":
 		send(map[string]string{"value": "true"})
 	case p == "/actions/variables/AGENT_MODE":
-		send(map[string]string{"value": "hosted"})
+		send(map[string]string{"value": "pilot"})
 	case p == "/actions/variables/AGENT_ALLOWED_ACTORS":
 		send(map[string]string{"value": f.allowlist})
 	case p == "/actions/variables/AGENT_CI_REQUIRED_CHECKS" && f.requiredChecks != "":
@@ -223,7 +195,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case p == "/actions/runs/123/attempts/1":
 		send(fixer.WorkflowRun{ID: 123, RunAttempt: 1, HeadRepository: f.cfg.Payload.Repository, Event: "issue_comment",
-			Path: ".github/workflows/agent-control.yaml", HeadBranch: "main", HeadSHA: f.cfg.WorkflowSHA,
+			Path: ".github/workflows/agent-work.yaml", HeadBranch: "main", HeadSHA: f.cfg.WorkflowSHA,
 			DisplayTitle: "qip-agent-revise|4|13", Status: f.status})
 	case p == "/rules/branches/main":
 		send([]any{})
@@ -254,11 +226,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/actions/jobs/87":
 		send(map[string]any{"id": 87, "run_id": 767, "head_sha": f.pr.Head.SHA, "status": "completed", "conclusion": f.ciConclusion})
 	case p == "/check-runs/87/annotations":
-		message := f.ciAnnotation
-		if message == "" {
-			message = "ui/a.ts(20,30): error TS1234: invalid argument"
-		}
-		send([]map[string]string{{"annotation_level": "failure", "path": "ui/a.ts", "message": message}})
+		send([]map[string]string{{"annotation_level": "failure", "path": "ui/a.ts", "message": "ui/a.ts(20,30): error TS1234: invalid argument"}})
 	default:
 		http.NotFound(w, r)
 	}
@@ -334,37 +302,6 @@ func TestRevisionAdmitsOnceAndFreezesTheHumanHeadAndSelectedFeedback(t *testing.
 	}
 }
 
-func TestManualRevisionCompletionUsesItsReceiptBeforeTheWorkflowEnds(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-	ctx := t.Context()
-	if complete, err := c.CompletedManualRevision(ctx); complete || err != nil {
-		t.Fatalf("completion with only an admission receipt = %t, %v", complete, err)
-	}
-	if err := c.Report(ctx, a, Result{Status: "failed"}); err != nil {
-		t.Fatal(err)
-	}
-	if complete, err := c.CompletedManualRevision(ctx); !complete || err != nil {
-		t.Fatalf("completion with a terminal receipt = %t, %v", complete, err)
-	}
-	f.change(func() { f.permission = "read" })
-	if complete, err := c.CompletedManualRevision(ctx); complete || !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("completion after the author lost write access = %t, %v", complete, err)
-	}
-}
-
-func TestFailedPreparationReceiptExplainsCacheRecovery(t *testing.T) {
-	for _, missing := range []bool{false, true} {
-		f, c, a := acceptedFixture(t)
-		if err := c.Report(t.Context(), a, Result{Status: "failed", PreparationFailed: true, CacheMissing: missing}); err != nil {
-			t.Fatal(err)
-		}
-		body := f.comments[len(f.comments)-1].Body
-		if !strings.Contains(body, "before the author started") || strings.Contains(body, "prewarm-revision-cache") != missing {
-			t.Errorf("cache missing %t: unexpected preparation receipt %s", missing, body)
-		}
-	}
-}
-
 func TestRevisionRejectsUnsupportedOrUntrustedRequests(t *testing.T) {
 	for name, change := range map[string]func(*fixture){
 		"insufficient permissions":  func(f *fixture) { f.permission = "read" },
@@ -434,96 +371,6 @@ func TestRevisionDetectsHeadChangesAndClosureAndSignsItsReport(t *testing.T) {
 	}
 }
 
-func TestRecheckReportsWithdrawalWhenARequiredVariableIsDeleted(t *testing.T) {
-	for _, name := range []string{"AGENT_ENABLED", "AGENT_MODE", "AGENT_ALLOWED_ACTORS"} {
-		t.Run(name, func(t *testing.T) {
-			f, c, a := acceptedFixture(t)
-			f.change(func() { f.variableStatus = map[string]int{name: http.StatusNotFound} })
-
-			if err := c.Recheck(t.Context(), a); !errors.Is(err, ErrUnauthorized) {
-				t.Errorf("Recheck() = %v, want %v", err, ErrUnauthorized)
-			}
-			if got := RevisionResultStatus(f.comments, c.authors, a); got != "withdrawn" {
-				t.Errorf("revision receipt status = %q, want withdrawn", got)
-			}
-		})
-	}
-}
-
-func TestRecheckReportsStaleWhenTheHeadChanges(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-	f.change(func() { f.pr.Head.SHA = strings.Repeat("d", 40) })
-
-	if err := c.Recheck(t.Context(), a); !errors.Is(err, ErrStale) {
-		t.Errorf("Recheck() = %v, want %v", err, ErrStale)
-	}
-	if got := RevisionResultStatus(f.comments, c.authors, a); got != "stale" {
-		t.Errorf("revision receipt status = %q, want stale", got)
-	}
-}
-
-func TestRecheckLeavesTheReceiptOpenWhenTheVariablesAPIIsUnavailable(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-	f.change(func() { f.variableStatus = map[string]int{"AGENT_ALLOWED_ACTORS": http.StatusServiceUnavailable} })
-
-	err := c.Recheck(t.Context(), a)
-	var response *fixer.HTTPError
-	if !errors.As(err, &response) || response.Status != http.StatusServiceUnavailable {
-		t.Errorf("Recheck() = %v, want HTTP %d", err, http.StatusServiceUnavailable)
-	}
-	if f.writes != 1 {
-		t.Errorf("receipt writes = %d, want the admission receipt only", f.writes)
-	}
-}
-
-func TestRecheckAcceptsAnUnchangedRevision(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-
-	if err := c.Recheck(t.Context(), a); err != nil {
-		t.Errorf("Recheck() = %v, want nil", err)
-	}
-	if f.writes != 1 {
-		t.Errorf("receipt writes = %d, want the admission receipt only", f.writes)
-	}
-}
-
-func TestUnconfirmedPublisherFailureLeavesTheResultOpenForRetry(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-	ctx := t.Context()
-	result := Result{Status: "published", Commit: strings.Repeat("d", 40)}
-	transportFailure := errors.New("publication readback timed out")
-	if err := c.ReportOutcome(ctx, a, result, transportFailure); !errors.Is(err, transportFailure) {
-		t.Errorf("ReportOutcome() = %v, want %v", err, transportFailure)
-	}
-	if f.writes != 1 {
-		t.Fatalf("receipt writes = %d, want the admission receipt only", f.writes)
-	}
-
-	if err := c.ReportOutcome(ctx, a, result, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := RevisionResultStatus(f.comments, c.authors, a); got != "published" {
-		t.Errorf("revision receipt status = %q, want published", got)
-	}
-}
-
-func TestConfirmedStalePublicationClosesTheRequestWithTheWorkerSignature(t *testing.T) {
-	f, c, a := acceptedFixture(t)
-	signature := &agentsignature.Signature{Model: "openrouter/test/model"}
-	result := Result{Status: "published", Signature: signature}
-
-	if err := c.ReportOutcome(t.Context(), a, result, ErrStale); err != nil {
-		t.Fatal(err)
-	}
-	if got := RevisionResultStatus(f.comments, c.authors, a); got != "stale" {
-		t.Errorf("revision receipt status = %q, want stale", got)
-	}
-	body := f.comments[len(f.comments)-1].Body
-	if !strings.HasSuffix(body, "\n\n"+signature.Line()) {
-		t.Errorf("receipt body = %q, want signature %q at the end", body, signature.Line())
-	}
-}
-
 func TestRevisionRecognizesAConfirmedPushWhenThePublisherRetries(t *testing.T) {
 	f, _, a := acceptedFixture(t)
 	cfg := f.cfg
@@ -550,12 +397,11 @@ func TestRevisionRecognizesAConfirmedPushWhenThePublisherRetries(t *testing.T) {
 	}
 	forged := f.comments[1]
 	forged.User = f.cfg.Payload.Comment.User
-	authors := fixer.EngineeringAuthors{Actions: f.bot}
-	published := PublishedCommits([]fixer.Comment{f.comments[1], forged}, authors, f.pr.Head.Repo.ID, f.pr.Number)
+	published := PublishedCommits([]fixer.Comment{f.comments[1], forged}, f.bot, f.pr.Head.Repo.ID, f.pr.Number)
 	if len(published) != 1 || published[tip] != f.comments[1].ID {
 		t.Fatalf("published commits = %v", published)
 	}
-	if wronglyAttributed := PublishedCommits([]fixer.Comment{forged}, authors, f.pr.Head.Repo.ID, f.pr.Number); len(wronglyAttributed) != 0 {
+	if wronglyAttributed := PublishedCommits([]fixer.Comment{forged}, f.bot, f.pr.Head.Repo.ID, f.pr.Number); len(wronglyAttributed) != 0 {
 		t.Fatalf("forged publication = %v", wronglyAttributed)
 	}
 }

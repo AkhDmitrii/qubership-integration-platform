@@ -193,7 +193,6 @@ func openCodeArchive(t *testing.T, dir string, count int) {
 	if err := os.MkdirAll(filepath.Dir(db), 0700); err != nil {
 		t.Fatal(err)
 	}
-	// editorconfig-checker-disable: preserve Python indentation.
 	script := `import sqlite3, json, sys
 c=sqlite3.connect(sys.argv[1])
 c.executescript('CREATE TABLE session_v2(id TEXT,model TEXT,tokens_input INTEGER,tokens_output INTEGER,tokens_reasoning INTEGER,tokens_cache_read INTEGER,tokens_cache_write INTEGER);CREATE TABLE session_message(id INTEGER PRIMARY KEY,session_id TEXT,type TEXT,data TEXT);')
@@ -202,7 +201,6 @@ c.execute('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?)',('author','opencode/be
 for i in range(n):
  c.execute('INSERT INTO session_message(id,session_id,type,data) VALUES (?,?,?,?)',(i+1,'author','assistant',json.dumps({'model':'opencode/beam-free','tokens':{'input':100,'output':20,'reasoning':10,'cache':{'read':200,'write':3}}})))
 c.commit()`
-	// editorconfig-checker-enable
 	if out, err := exec.Command("python3", "-c", script, db, strconv.Itoa(count)).CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %v %s", err, out)
 	}

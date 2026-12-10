@@ -69,19 +69,19 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	origin := fixer.RunIdentity{RunID: 57, RunAttempt: 1}
-	state.Mode, state.Phase = "hosted", "waiting-ci"
-	state.Executions = []fixer.Execution{{ID: "work-1", AttemptID: state.Attempt.ID, Mode: "hosted", TrustedSHA: baseSHA,
+	state.Mode, state.Phase = "pilot", "waiting-ci"
+	state.Executions = []fixer.Execution{{ID: "work-1", AttemptID: state.Attempt.ID, Mode: "pilot", TrustedSHA: baseSHA,
 		Generation: 1, ContractVersion: 1, Stage: "work", Status: "completed", Run: &origin}}
-	state.HostedCandidate = &fixer.HostedCandidate{ExecutionID: "work-1", Generation: 1, ContractVersion: 1, Run: origin, ArtifactID: 23,
+	state.PilotCandidate = &fixer.PilotCandidate{ExecutionID: "work-1", Generation: 1, ContractVersion: 1, Run: origin, ArtifactID: 23,
 		CandidateSHA256: strings.Repeat("d", 64), ReportSHA256: strings.Repeat("e", 64)}
-	state.HostedPublication = &fixer.HostedPublication{Number: 2, Branch: "agent/fix/3/57-1", SHA: headSHA}
+	state.PilotPublication = &fixer.PilotPublication{Number: 2, Branch: "agent/fix/3/57-1", SHA: headSHA}
 	body, err := fixer.EncodeStateComment(state)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, options: Options{Repository: repo.FullName, Ref: "refs/heads/main", PullRequest: 2, Apply: true},
 		pr: agentpr.PullRequest{ID: 54, Number: 2, Draft: true, State: "open",
-			Head: agentpr.Ref{SHA: headSHA, Ref: state.HostedPublication.Branch, Repo: repo}, Base: agentpr.Ref{SHA: baseSHA, Ref: "main", Repo: repo}},
+			Head: agentpr.Ref{SHA: headSHA, Ref: state.PilotPublication.Branch, Repo: repo}, Base: agentpr.Ref{SHA: baseSHA, Ref: "main", Repo: repo}},
 		bot: bot, reviewer: user, issue: issue, state: fixer.Comment{ID: 19, User: bot, Body: body}, failedAttempt: 1,
 		reviews: []reviewPayload{}, comments: []fixer.Comment{}, runs: []runRecord{}}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -146,7 +146,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /actions/variables/AGENT_ENABLED":
 		send(map[string]string{"value": "true"})
 	case "GET /actions/variables/AGENT_MODE":
-		send(map[string]string{"value": "hosted"})
+		send(map[string]string{"value": "pilot"})
 	case "GET /actions/variables/AGENT_ALLOWED_ACTORS":
 		send(map[string]string{"value": f.reviewer.Login + ",reader"})
 	case "GET /pulls/2/reviews":
@@ -228,13 +228,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 
 func (f *fixture) worker(run, request int64, automatic bool, status string) fixer.WorkflowRun {
 	title, event := fmt.Sprintf("qip-agent-revise|2|%d", request), "issue_comment"
-	path := ".github/workflows/agent-control.yaml"
 	if automatic {
 		title, event = fmt.Sprintf("qip-agent-auto-revise|2|%d", request), "workflow_dispatch"
-		path = ".github/workflows/agent-work.yaml"
 	}
 	return fixer.WorkflowRun{ID: run, RunAttempt: 1, WorkflowID: 12, HeadSHA: baseSHA, HeadBranch: "main", HeadRepository: f.pr.Base.Repo,
-		DisplayTitle: title, Path: path, Event: event, Status: status}
+		DisplayTitle: title, Path: ".github/workflows/agent-work.yaml", Event: event, Status: status}
 }
 
 func (f *fixture) reconcile() (Report, error) {
@@ -483,50 +481,5 @@ func TestDispatchedBatchReachesWorkerCheckpoint(t *testing.T) {
 	}
 	if second, err := f.reconcile(); err != nil || second.Status != "active" || f.dispatches != 1 {
 		t.Fatalf("second event = %+v, %v", second, err)
-	}
-}
-
-func TestStaleRevisionAsksToReconfirmAcceptedAndLateReviews(t *testing.T) {
-	f := newFixture(t)
-	now := time.Now().UTC()
-	f.review(21, f.reviewer, "CHANGES_REQUESTED", headSHA, now.Add(-15*time.Minute))
-	f.review(22, f.reviewer, "CHANGES_REQUESTED", headSHA, now.Add(-time.Minute))
-	f.review(23, f.reviewer, "CHANGES_REQUESTED", headSHA, now.Add(-20*time.Minute))
-	f.admit(16, 400, true, headSHA, "", 21)
-	f.runs = append(f.runs, runRecord{WorkflowRun: f.worker(400, 16, true, "in_progress")})
-	f.pr.Head.SHA = nextSHA
-	if report, err := f.reconcile(); err != nil || report.Status != "active" || len(f.comments) != 1 || f.dispatches != 0 {
-		t.Fatalf("active revision = %+v, %v", report, err)
-	}
-	f.comments = append(f.comments, fixer.Comment{ID: 240, User: f.bot, Body: fmt.Sprintf(
-		"<!-- qip-agent-revision-result:v1 1:2:16:400:1:%s:stale:- -->", headSHA)})
-	if report, err := f.reconcile(); err != nil || report.Status != "needs-human" || len(report.Human) != 2 ||
-		len(f.comments) != 4 || f.dispatches != 0 {
-		t.Fatalf("moved head follow-up = %+v, %v", report, err)
-	}
-	for i, id := range []int64{21, 22} {
-		if !strings.Contains(f.comments[i+2].Body, fmt.Sprintf("#pullrequestreview-%d", id)) {
-			t.Fatalf("review %d reconfirmation = %s", id, f.comments[i+2].Body)
-		}
-	}
-	if _, err := f.reconcile(); err != nil || len(f.comments) != 4 || f.dispatches != 0 {
-		t.Fatalf("reconfirmation repeated: %v", err)
-	}
-
-	f.review(24, f.reviewer, "CHANGES_REQUESTED", nextSHA, now)
-	if report, err := f.reconcile(); err != nil || report.Status != "dispatched" ||
-		len(report.Reviews) != 1 || report.Reviews[0].ID != 24 || f.dispatches != 1 || len(f.comments) != 5 {
-		t.Fatalf("reconfirmed review follow-up = %+v, %v", report, err)
-	}
-}
-
-func TestStaleRevisionForCurrentHeadDoesNotDispatchAgain(t *testing.T) {
-	f := newFixture(t)
-	f.review(21, f.reviewer, "CHANGES_REQUESTED", headSHA, time.Now().Add(-15*time.Minute))
-	f.admit(16, 400, true, headSHA, "", 21)
-	f.comments = append(f.comments, fixer.Comment{ID: 240, User: f.bot, Body: fmt.Sprintf(
-		"<!-- qip-agent-revision-result:v1 1:2:16:400:1:%s:stale:- -->", headSHA)})
-	if report, err := f.reconcile(); err != nil || report.Status != "unchanged" || len(f.comments) != 2 || f.dispatches != 0 {
-		t.Fatalf("same head follow-up = %+v, %v", report, err)
 	}
 }

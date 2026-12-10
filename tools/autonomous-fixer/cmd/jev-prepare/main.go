@@ -108,7 +108,8 @@ func run(ctx context.Context, args []string) error {
 			continue
 		}
 		if !item.TimelineComplete {
-			p.MarkImplementationIncomplete("The issue timeline is incomplete; linked implementing pull requests may be missing.")
+			p.Complete = false
+			p.Limitations = append(p.Limitations, "The issue timeline is incomplete; linked implementing pull requests may be missing.")
 		}
 		if e = save(filepath.Join(dir, "packet.json"), p); e != nil {
 			return e

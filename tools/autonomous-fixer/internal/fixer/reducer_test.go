@@ -135,12 +135,7 @@ func TestMultipleQuestionsAndNoChangeConfirmation(t *testing.T) {
 	answer.QuestionID = "no-change"
 	answer.QuestionVersion = 1
 	answer.ContractVersion = 1
-	answer.Answer = "\ncontinue"
-	continued := apply(t, s, answer, c)
-	if continued.Phase != "queued" {
-		t.Fatalf("continue phase = %s", continued.Phase)
-	}
-	answer.Answer = "\r\nconfirm"
+	answer.Answer = "confirm"
 	s = apply(t, s, answer, c)
 	if s.Phase != "completed" || s.Outcome != "confirmed-no-change" {
 		t.Fatal("confirmation did not complete")

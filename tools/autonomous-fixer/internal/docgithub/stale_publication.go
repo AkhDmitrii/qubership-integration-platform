@@ -6,13 +6,7 @@ import (
 	"fmt"
 )
 
-var errStaleRelationships = errors.New("verified documentation relationships changed after preparation")
-
-func staleDocumentationPlan(err error) bool {
-	return errors.Is(err, errStaleBase) || errors.Is(err, errStaleRelationships)
-}
-
-func (p *publisher) recoverStalePublication(ctx context.Context, cause error) (Publication, error) {
+func (p *publisher) recoverStalePublication(ctx context.Context) (Publication, error) {
 	if p.state.PRNumber > 0 {
 		return p.reconcilePR(ctx, true, nil)
 	}
@@ -24,12 +18,12 @@ func (p *publisher) recoverStalePublication(ctx context.Context, cause error) (P
 		var current Current
 		current, err = Revalidate(ctx, p.client, p.plan)
 		state = p.state
-		if staleDocumentationPlan(err) {
+		if errors.Is(err, errStaleBase) {
 			state, err = p.retireStalePublication(ctx, current, true)
 		}
 	}
 	if err == nil && (state.Status == "superseded" || state.Status == "publishing" || state.Status == "completing") {
-		err = cause
+		err = errStaleBase
 	}
 	return state, err
 }
@@ -38,8 +32,12 @@ func (p *publisher) supersedeStale(ctx context.Context, notice string) (bool, er
 	if !p.canSupersede() {
 		return false, nil
 	}
+	head, err := p.client.head(ctx, p.plan.DefaultBranch)
+	if err != nil || head == p.plan.BaseSHA {
+		return false, err
+	}
 	current, err := p.revalidate(ctx, "")
-	if !staleDocumentationPlan(err) {
+	if !errors.Is(err, errStaleBase) {
 		return false, err
 	}
 	state, err := p.retireStalePublication(ctx, current, false)
@@ -134,7 +132,7 @@ func (p *publisher) stalePublicationNotice(ctx context.Context) string {
 	}
 	branch := p.documentationBranch()
 	if p.state.PRAttempted {
-		return fmt.Sprintf("%sCheck the pull request history for branch `%s`. If GitHub shows the PR, use `reconcile` with `apply` enabled.", base, branch)
+		return fmt.Sprintf("%sCheck the pull request history for branch `%s`. If GitHub shows the draft, use `reconcile` with `apply` enabled.", base, branch)
 	}
 	return fmt.Sprintf("%sCheck branch `%s` and its pull request history. %s", base, branch, reconcile)
 }

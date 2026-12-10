@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,7 +31,6 @@ type Candidate struct {
 }
 
 var sha = regexp.MustCompile("^[0-9a-f]{40}$")
-var errNoChanges = errors.New("the candidate has no changes")
 
 func git(ctx context.Context, dir, index string, input []byte, args ...string) ([]byte, error) {
 	return gitWithEnv(ctx, dir, index, input, nil, args...)
@@ -55,10 +53,6 @@ func gitWithEnv(ctx context.Context, dir, index string, input []byte, environmen
 }
 
 func Pack(ctx context.Context, workspace, base string) (Candidate, error) {
-	return pack(ctx, workspace, base, nil)
-}
-
-func pack(ctx context.Context, workspace, base string, include func(string) bool) (Candidate, error) {
 	c := Candidate{Version: 1, BaseSHA: base}
 	if !sha.MatchString(base) {
 		return c, fmt.Errorf("invalid base commit")
@@ -72,13 +66,6 @@ func pack(ctx context.Context, workspace, base string, include func(string) bool
 		for _, p := range strings.Split(string(data), "\x00") {
 			if p != "" {
 				paths[p] = true
-			}
-		}
-	}
-	if include != nil {
-		for path := range paths {
-			if !include(path) {
-				delete(paths, path)
 			}
 		}
 	}
@@ -100,8 +87,8 @@ func pack(ctx context.Context, workspace, base string, include func(string) bool
 			return c, fmt.Errorf("candidate entry %q is not a regular file", path)
 		default:
 			bytesToEncode += 4 * ((info.Size() + 2) / 3)
-			if bytesToEncode > fixer.MaxHostedCandidateBytes {
-				return c, fmt.Errorf("candidate exceeds the hosted artifact limit")
+			if bytesToEncode > fixer.MaxPilotCandidateBytes {
+				return c, fmt.Errorf("candidate exceeds the pilot artifact limit")
 			}
 			f.Mode = "100644"
 			if info.Mode()&0111 != 0 {
@@ -116,70 +103,14 @@ func pack(ctx context.Context, workspace, base string, include func(string) bool
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })
 	if len(c.Files) == 0 {
-		return c, errNoChanges
+		return c, fmt.Errorf("the candidate has no changes")
 	}
 	return c, nil
 }
 
-// RecoveryPatch returns a Git patch against base and the count of changed paths excluded by the scope policy.
-// The patch contains regular-file changes and is nil when no changes qualify.
-func RecoveryPatch(ctx context.Context, workspace, base string, scope []string) ([]byte, int, error) {
-	omitted := 0
-	candidate, err := pack(ctx, workspace, base, func(path string) bool {
-		if len(fixer.CheckPaths([]string{path}, scope, false)) == 0 {
-			return true
-		}
-		omitted++
-		return false
-	})
-	if errors.Is(err, errNoChanges) {
-		return nil, omitted, nil
-	}
-	if err != nil {
-		return nil, omitted, err
-	}
-	if err := Validate(candidate, base, scope); err != nil {
-		return nil, omitted, err
-	}
-	patch, err := candidatePatch(ctx, workspace, candidate)
-	if err != nil {
-		return nil, omitted, err
-	}
-	if len(patch) > fixer.MaxHostedCandidateBytes {
-		return nil, omitted, fmt.Errorf("the recovery patch exceeds the hosted artifact limit")
-	}
-	return patch, omitted, nil
-}
-
-// ReviewPatch compares the working copy with base, including untracked files and changes outside the approved scope.
-func ReviewPatch(ctx context.Context, workspace, base string) ([]byte, error) {
-	candidate, err := Pack(ctx, workspace, base)
-	if errors.Is(err, errNoChanges) {
-		return []byte("Base-Commit: " + base + "\n\nThe candidate has no changes.\n"), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return candidatePatch(ctx, workspace, candidate)
-}
-
-func candidatePatch(ctx context.Context, workspace string, candidate Candidate) ([]byte, error) {
-	tree, err := candidateTree(ctx, workspace, candidate)
-	if err != nil {
-		return nil, err
-	}
-	base := candidate.BaseSHA
-	diff, err := git(ctx, workspace, "", nil, "diff-tree", "-r", "--binary", "--full-index", "--no-color",
-		"--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base, tree)
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("Base-Commit: "+base+"\n\n"), diff...), nil
-}
-
 func Read(path, digest string) (Candidate, error) {
 	var c Candidate
-	data, err := fixer.ReadHostedFile(path, fixer.MaxHostedCandidateBytes)
+	data, err := fixer.ReadPilotFile(path, fixer.MaxPilotCandidateBytes)
 	if err != nil {
 		return c, err
 	}

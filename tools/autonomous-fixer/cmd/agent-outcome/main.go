@@ -40,7 +40,7 @@ func run(ctx context.Context) error {
 	if err = json.Unmarshal(eventData, &event); err != nil {
 		return err
 	}
-	client, err := fixer.EngineeringClientFromEnv(config.Repository, config.Token, "")
+	client, err := fixer.NewGitHubClient(config.Repository, config.Token, nil, "")
 	if err != nil {
 		return err
 	}

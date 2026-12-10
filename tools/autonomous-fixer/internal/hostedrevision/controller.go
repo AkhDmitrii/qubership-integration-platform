@@ -20,8 +20,7 @@ var ErrUnauthorized = errors.New("the revision is no longer authorized")
 var ErrAlreadyActive = errors.New("another revision is already running for this pull request")
 
 type Config struct {
-	Client                                      *fixer.GitHubClient
-	Variables                                   fixer.RepositoryVariables
+	Client, Variables                           *fixer.GitHubClient
 	Repository, Ref, Event, Actor, TriggerActor string
 	WorkflowSHA                                 string
 	Run                                         fixer.RunIdentity
@@ -31,7 +30,7 @@ type Config struct {
 type Controller struct {
 	cfg        Config
 	repo       fixer.Repository
-	authors    fixer.EngineeringAuthors
+	bot        fixer.GitHubUser
 	pullNumber int64
 	commentID  int64
 	automatic  bool
@@ -77,7 +76,7 @@ func Open(ctx context.Context, cfg Config) (*Controller, error) {
 	case "workflow_dispatch":
 		pull, pullErr := fixer.PositiveID(p.Inputs["auto_pr"])
 		comment, commentErr := fixer.PositiveID(p.Inputs["auto_request"])
-		if pullErr != nil || commentErr != nil || cfg.Actor != fixer.ActionsBotLogin ||
+		if pullErr != nil || commentErr != nil || cfg.Actor != "github-actions[bot]" ||
 			(cfg.Run.RunAttempt == 1 && cfg.TriggerActor != cfg.Actor) {
 			return nil, ErrUnauthorized
 		}
@@ -92,14 +91,14 @@ func Open(ctx context.Context, cfg Config) (*Controller, error) {
 		return nil, ErrUnauthorized
 	}
 	var err error
-	c.authors, err = cfg.Client.EngineeringAuthors(ctx)
+	c.bot, err = agentpr.Bot(ctx, cfg.Client)
 	if err != nil {
 		return nil, err
 	}
-	if c.automatic && p.Sender != c.authors.Actions {
+	if c.automatic && p.Sender != c.bot {
 		return nil, ErrUnauthorized
 	}
-	if c.automatic && cfg.Run.RunAttempt > 1 && cfg.TriggerActor != c.authors.Actions.Login {
+	if c.automatic && cfg.Run.RunAttempt > 1 && cfg.TriggerActor != c.bot.Login {
 		allowed, err := c.allowedActors(ctx)
 		if err != nil {
 			return nil, err
@@ -133,7 +132,7 @@ func (c *Controller) commandCurrent(ctx context.Context) (fixer.Comment, error) 
 	comment := response.Comment
 	if comment.ID != c.commentID || comment.CreatedAt == "" || comment.CreatedAt != comment.UpdatedAt ||
 		response.IssueURL != fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", c.repo.FullName, c.pullNumber) ||
-		(c.automatic && !c.authors.Contains(comment.User)) || (!c.automatic && comment != c.cfg.Payload.Comment) {
+		(c.automatic && comment.User != c.bot) || (!c.automatic && comment != c.cfg.Payload.Comment) {
 		return fixer.Comment{}, ErrUnauthorized
 	}
 	if _, err := time.Parse(time.RFC3339, comment.CreatedAt); err != nil {
@@ -143,8 +142,8 @@ func (c *Controller) commandCurrent(ctx context.Context) (fixer.Comment, error) 
 }
 
 func (c *Controller) allowedActors(ctx context.Context) (string, error) {
-	for _, pair := range [][2]string{{"AGENT_ENABLED", "true"}, {"AGENT_MODE", "hosted"}} {
-		value, err := c.requiredVariable(ctx, pair[0])
+	for _, pair := range [][2]string{{"AGENT_ENABLED", "true"}, {"AGENT_MODE", "pilot"}} {
+		value, err := c.cfg.Variables.RepositoryVariable(ctx, pair[0])
 		if err != nil {
 			return "", err
 		}
@@ -152,15 +151,7 @@ func (c *Controller) allowedActors(ctx context.Context) (string, error) {
 			return "", ErrUnauthorized
 		}
 	}
-	return c.requiredVariable(ctx, "AGENT_ALLOWED_ACTORS")
-}
-
-func (c *Controller) requiredVariable(ctx context.Context, name string) (string, error) {
-	value, err := c.cfg.Variables.RepositoryVariable(ctx, name)
-	if notFound(err) {
-		return "", errors.Join(ErrUnauthorized, err)
-	}
-	return value, err
+	return c.cfg.Variables.RepositoryVariable(ctx, "AGENT_ALLOWED_ACTORS")
 }
 
 func (c *Controller) operatorCurrent(ctx context.Context, actors string, actor fixer.GitHubUser) error {
@@ -180,6 +171,9 @@ func (c *Controller) jobCurrent(ctx context.Context, a Assignment) (bool, error)
 	if err := c.cfg.Client.Request(ctx, "GET", path, nil, &actual); err != nil {
 		return false, err
 	}
+	workflow := ".github/workflows/agent-work.yaml"
+	branch := c.repo.DefaultBranch
+	validPath := actual.Path == workflow || actual.Path == workflow+"@"+branch || actual.Path == workflow+"@refs/heads/"+branch
 	identity, err := actual.RevisionIdentity()
 	if a.Automatic {
 		var expected struct {
@@ -189,12 +183,12 @@ func (c *Controller) jobCurrent(ctx context.Context, a Assignment) (bool, error)
 		if err := c.cfg.Client.Request(ctx, "GET", "/actions/workflows/agent-work.yaml", nil, &expected); err != nil {
 			return false, err
 		}
-		if expected.ID <= 0 || expected.Path != ".github/workflows/agent-work.yaml" || actual.WorkflowID != expected.ID {
+		if expected.ID <= 0 || expected.Path != workflow || actual.WorkflowID != expected.ID {
 			return false, ErrUnauthorized
 		}
 	}
 	if actual.ID != a.Run.RunID || actual.RunAttempt != a.Run.RunAttempt || !agentpr.SameRepository(actual.HeadRepository, c.repo) ||
-		err != nil || actual.HeadBranch != c.repo.DefaultBranch || actual.HeadSHA != a.WorkflowSHA ||
+		err != nil || !validPath || actual.HeadBranch != branch || actual.HeadSHA != a.WorkflowSHA ||
 		identity != (fixer.RevisionRunIdentity{PullNumber: a.PullNumber, RequestID: a.CommentID, Automatic: a.Automatic}) {
 		return false, fmt.Errorf("the revision workflow differs from the recorded run")
 	}
@@ -261,11 +255,11 @@ func (c *Controller) OpenRevision(ctx context.Context) (bool, error) {
 	if c.cfg.Run.RunAttempt != 1 {
 		return false, nil
 	}
-	comments, err := c.trustedComments(ctx)
+	comments, err := c.botComments(ctx)
 	if err != nil {
 		return false, err
 	}
-	seen, err := Assignments(comments, c.authors, c.repo.ID, c.pullNumber)
+	seen, err := Assignments(comments, c.bot, c.repo.ID, c.pullNumber)
 	if err != nil {
 		return false, err
 	}
@@ -300,14 +294,14 @@ func (c *Controller) OpenRevision(ctx context.Context) (bool, error) {
 	if pr.State != "open" || pr.Merged {
 		return false, ErrClosed
 	}
-	if state.HostedCandidate == nil || (c.automatic && !fixer.Allowed(actors, state.Initiator)) {
+	if state.PilotCandidate == nil || (c.automatic && !fixer.Allowed(actors, state.Initiator)) {
 		return false, ErrUnauthorized
 	}
 	if pr.Base.Ref != c.repo.DefaultBranch {
 		return false, ErrStale
 	}
 	for _, existing := range seen {
-		if RevisionResultRecorded(comments, c.authors, existing) {
+		if RevisionResultRecorded(comments, c.bot, existing) {
 			continue
 		}
 		active, err := c.jobCurrent(ctx, existing)
@@ -318,11 +312,11 @@ func (c *Controller) OpenRevision(ctx context.Context) (bool, error) {
 			return false, ErrAlreadyActive
 		}
 	}
-	if pr.Head.SHA != state.HostedPublication.SHA {
+	if pr.Head.SHA != state.PilotPublication.SHA {
 		var comparison struct {
 			Status string `json:"status"`
 		}
-		endpoint := "/compare/" + url.PathEscape(state.HostedPublication.SHA+"..."+pr.Head.SHA)
+		endpoint := "/compare/" + url.PathEscape(state.PilotPublication.SHA+"..."+pr.Head.SHA)
 		if err := c.cfg.Client.Request(ctx, "GET", endpoint, nil, &comparison); err != nil {
 			return false, err
 		}
@@ -334,7 +328,7 @@ func (c *Controller) OpenRevision(ctx context.Context) (bool, error) {
 		RepositoryID: c.repo.ID, PullID: pr.ID, PullNumber: pr.Number, Issue: state.IssueNumber,
 		Branch: pr.Head.Ref, Head: pr.Head.SHA, CommentID: command.ID, Actor: command.User, CreatedAt: command.CreatedAt,
 		CommandHash: commandDigest(command), WorkflowSHA: c.cfg.WorkflowSHA, Automatic: c.automatic,
-		Run: c.cfg.Run, OriginRun: state.HostedCandidate.Run,
+		Run: c.cfg.Run, OriginRun: state.PilotCandidate.Run,
 	}
 	if c.automatic {
 		if err := c.prepareAutomatic(ctx, actors, pr, command, seen, comments, &a); err != nil {
@@ -378,7 +372,7 @@ func (c *Controller) checkpoint(ctx context.Context, state *fixer.State, a Assig
 	if err := c.cfg.Client.Request(ctx, "GET", fmt.Sprintf("/issues/%d", a.Issue), nil, &issue); err != nil {
 		return fixer.Checkpoint{}, err
 	}
-	if state.IssueNumber != a.Issue || state.HostedCandidate == nil || state.HostedCandidate.Run != a.OriginRun {
+	if state.IssueNumber != a.Issue || state.PilotCandidate == nil || state.PilotCandidate.Run != a.OriginRun {
 		return fixer.Checkpoint{}, ErrUnauthorized
 	}
 	data, err := json.Marshal(a)
@@ -406,7 +400,7 @@ func (c *Controller) Assignment(ctx context.Context) (Assignment, bool, error) {
 		return Assignment{}, false, nil
 	}
 	if a.Automatic != c.automatic || a.WorkflowSHA != c.cfg.WorkflowSHA ||
-		(c.automatic && !c.authors.Contains(a.Actor)) ||
+		(c.automatic && a.Actor != c.bot) ||
 		(!c.automatic && !a.matchesCommand(c.cfg.Payload.Comment)) {
 		return Assignment{}, false, ErrUnauthorized
 	}
@@ -424,18 +418,6 @@ func (c *Controller) Verify(ctx context.Context, a Assignment) (fixer.Checkpoint
 func (c *Controller) VerifyWork(ctx context.Context, a Assignment) (Assignment, fixer.Checkpoint, error) {
 	checkpoint, err := c.verify(ctx, &a)
 	return a, checkpoint, err
-}
-
-// Recheck verifies an admitted revision before work and records a terminal receipt for a confirmed rejection.
-func (c *Controller) Recheck(ctx context.Context, a Assignment) error {
-	_, err := c.Verify(ctx, a)
-	if err == nil {
-		_, err = c.CheckHead(ctx, a, "")
-	}
-	if status := rejectionStatus(err); status != "" {
-		return errors.Join(err, c.Report(ctx, a, Result{Status: status}))
-	}
-	return err
 }
 
 func (c *Controller) verify(ctx context.Context, a *Assignment) (fixer.Checkpoint, error) {

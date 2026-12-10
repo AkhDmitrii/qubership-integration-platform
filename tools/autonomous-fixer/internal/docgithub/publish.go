@@ -95,31 +95,19 @@ func Authorize(ctx context.Context, c *Client, actor string) error {
 	return err
 }
 
-func (c *Client) configuredPublisherLogin(ctx context.Context) (login, variable string, err error) {
-	variable = "AGENT_DOCS_PUBLISHER_LOGIN"
-	if c.useOrgBot {
-		variable = "AGENT_ORG_BOT_LOGIN"
-	}
-	login, err = c.API.RepositoryVariable(ctx, variable)
-	if err == nil && login == "" {
-		err = fmt.Errorf("%s is required", variable)
-	}
-	return login, variable, err
-}
-
-func authorizePublisher(ctx context.Context, c *Client) (fixer.GitHubUser, error) {
-	publisherLogin, variable, err := c.configuredPublisherLogin(ctx)
+func authorizePublisher(ctx context.Context, c *Client) (string, error) {
+	publisherLogin, err := c.API.RepositoryVariable(ctx, "AGENT_DOCS_PUBLISHER_LOGIN")
 	if err != nil {
-		return fixer.GitHubUser{}, err
+		return "", err
 	}
 	identity, err := c.ActorIdentity(ctx)
 	if err != nil {
-		return fixer.GitHubUser{}, err
+		return "", err
 	}
-	if !strings.EqualFold(identity.Login, publisherLogin) {
-		return fixer.GitHubUser{}, fmt.Errorf("authenticated publisher does not match %s", variable)
+	if publisherLogin == "" || !strings.EqualFold(identity.Login, publisherLogin) {
+		return "", fmt.Errorf("authenticated publisher does not match AGENT_DOCS_PUBLISHER_LOGIN")
 	}
-	return identity, nil
+	return publisherLogin, nil
 }
 
 func marker(p Plan) string { return "<!-- qip-docs:" + p.ID + " -->" }
@@ -129,7 +117,7 @@ const (
 	branchAttempted = "attempted"
 	branchObserved  = "observed"
 	legacyObserved  = "legacy-observed"
-	staleAssessment = "The source revision or issue relationships changed after documentation review. Start a fresh assessment with **QIP documentation agent** for this issue, with `operation` set to `run` and `apply` enabled."
+	staleAssessment = "The default branch changed after documentation review. Start a fresh assessment with **QIP documentation agent** for this issue, with `operation` set to `run` and `apply` enabled."
 )
 
 func (p *publisher) documentationBranch() string {
@@ -164,24 +152,6 @@ func decodePublicationState(body string) (Publication, error) {
 	}
 	if strings.TrimRight(tail, " \t\r\n") != stateFooter(state) {
 		return state, fmt.Errorf("documentation state footer differs from the recorded signature")
-	}
-	return state, nil
-}
-
-func readPublicationRecord(body, repository string, issue int) (Publication, error) {
-	state, err := decodePublicationState(body)
-	if err != nil {
-		return Publication{}, err
-	}
-	if state.Plan == nil {
-		return Publication{}, fmt.Errorf("owned documentation state has no recoverable plan")
-	}
-	plan := *state.Plan
-	if err := validatePublicationPlan(plan); err != nil {
-		return Publication{}, err
-	}
-	if plan.Repository != repository || plan.IssueNumber != issue || state.PlanID != plan.ID || !strings.HasPrefix(body, marker(plan)+"\n") {
-		return Publication{}, fmt.Errorf("owned documentation state has another identity")
 	}
 	return state, nil
 }
@@ -232,11 +202,11 @@ func (p *publisher) readState(ctx context.Context) (bool, error) {
 		if found {
 			return false, fmt.Errorf("duplicate documentation state comments")
 		}
-		state, e := readPublicationRecord(comment.Body, p.plan.Repository, p.plan.IssueNumber)
+		state, e := decodePublicationState(comment.Body)
 		if e != nil {
 			return false, e
 		}
-		if Digest(*state.Plan) != Digest(p.plan) {
+		if state.PlanID != p.plan.ID || state.Plan == nil || state.Plan.Validate() != nil || Digest(*state.Plan) != Digest(p.plan) {
 			return false, fmt.Errorf("documentation state belongs to another plan")
 		}
 		state.CommentID = comment.ID
@@ -288,7 +258,7 @@ func (p *publisher) publicationBody(state Publication, current ScheduledAttempt)
 		body += "\n\nDocumentation status: **" + state.Status + "**."
 	}
 	if state.PRURL != "" {
-		body += " [Documentation PR](" + state.PRURL + ")."
+		body += " [Draft documentation PR](" + state.PRURL + ")."
 	}
 	if attempt, ok := p.plan.workflowAttempt(); ok {
 		attempt.Attempt = max(attempt.Attempt, state.WorkflowAttempt)
@@ -367,25 +337,13 @@ func Publish(ctx context.Context, c *Client, plan Plan, runDir string, options P
 	if c.Repository != plan.Repository {
 		return p.state, fmt.Errorf("publication repository mismatch")
 	}
-	var candidate Candidate
-	var e error
-	if plan.Resolution != nil {
-		if e = validatePublicationPlan(plan); e != nil {
-			return p.state, publicationFailed(PublicationFailedCandidate, e)
-		}
-		p.state.CandidateDigest = plan.PacketSHA256
-		p.state.Decision = "no_change"
-		p.state.IssueComment = plan.Resolution.comment(plan.Repository)
-	} else {
-		candidate, e = ValidateCandidate(ctx, plan, runDir, options.SourcePath)
-		if e != nil {
-			return p.state, publicationFailed(PublicationFailedCandidate, e)
-		}
-		p.state.CandidateDigest = candidate.Digest
-		p.state.Decision = candidate.Report.Documentation.Decision
-		p.state.IssueComment = agentsignature.Strip(candidate.Report.Documentation.IssueComment)
+	candidate, e := ValidateCandidate(ctx, plan, runDir, options.SourcePath)
+	if e != nil {
+		return p.state, publicationFailed(PublicationFailedCandidate, e)
 	}
-	candidateDigest, decision := p.state.CandidateDigest, p.state.Decision
+	p.state.CandidateDigest = candidate.Digest
+	p.state.Decision = candidate.Report.Documentation.Decision
+	p.state.IssueComment = agentsignature.Strip(candidate.Report.Documentation.IssueComment)
 	if !options.Apply {
 		_, e = Revalidate(ctx, c, plan)
 		return p.state, e
@@ -397,15 +355,15 @@ func Publish(ctx context.Context, c *Client, plan Plan, runDir string, options P
 	if e != nil {
 		return p.state, publicationFailed(PublicationFailedReadState, e)
 	}
-	if found && (p.state.CandidateDigest != candidateDigest || p.state.Decision != decision) {
+	if found && (p.state.CandidateDigest != candidate.Digest || p.state.Decision != candidate.Report.Documentation.Decision) {
 		return p.state, fmt.Errorf("publication state refers to a different candidate")
 	}
 	if p.state.Status == "superseded" {
 		return p.state, errStaleBase
 	}
 	current, e := p.revalidate(ctx, "")
-	if found && staleDocumentationPlan(e) {
-		return p.recoverStalePublication(ctx, e)
+	if found && errors.Is(e, errStaleBase) {
+		return p.recoverStalePublication(ctx)
 	}
 	if e != nil {
 		return p.state, e
@@ -420,9 +378,6 @@ func Publish(ctx context.Context, c *Client, plan Plan, runDir string, options P
 	}
 	if found && p.state.Status == "completed" {
 		return p.state, fmt.Errorf("completed documentation task was reopened or moved back; prepare a new plan")
-	}
-	if e = p.checkCompetingDocumentationPR(ctx); e != nil {
-		return p.state, e
 	}
 	if !found {
 		existing, err := RecoverPlan(ctx, c, plan.IssueNumber)
@@ -444,26 +399,24 @@ func Publish(ctx context.Context, c *Client, plan Plan, runDir string, options P
 				}
 			}
 		}
-		if plan.Resolution == nil {
-			signature, err := documentationSignature(runDir, candidate)
-			if err != nil {
-				return p.state, fmt.Errorf("read documentation run usage: %w", err)
-			}
-			p.state.RunSignature = signature.Line()
+		signature, err := documentationSignature(runDir, candidate)
+		if err != nil {
+			return p.state, fmt.Errorf("read documentation run usage: %w", err)
 		}
 		p.state.InitialIssueState = current.IssueState
 		p.state.Status = "publishing"
+		p.state.RunSignature = signature.Line()
 		if e = p.saveState(ctx, p.state); e != nil {
 			return p.state, publicationFailed(PublicationFailedSaveState, e)
 		}
 	}
-	if decision == "no_change" {
+	if candidate.Report.Status == "docs-no-change" {
 		e = p.complete(ctx, "")
 	} else {
 		e = publicationFailed(PublicationFailedDraftPR, p.publishPR(ctx, candidate))
 	}
-	if staleDocumentationPlan(e) {
-		return p.recoverStalePublication(ctx, e)
+	if errors.Is(e, errStaleBase) {
+		return p.recoverStalePublication(ctx)
 	}
 	return p.state, e
 }
@@ -557,8 +510,7 @@ func (p *publisher) publishPR(ctx context.Context, candidate Candidate) error {
 		if state.PRAttempted || state.BranchWrite != branchObserved {
 			return fmt.Errorf("documentation PR creation is unresolved for branch %s", state.Branch)
 		}
-		lines, _ := relatedIssueLines(agentsignature.Strip(candidate.Report.Documentation.PRBody), p.plan.IssueNumber)
-		body := strings.TrimRight(strings.Join(lines, "\n"), " \t\r\n") + fmt.Sprintf("\n\nRelated #%d\n\n%s", p.plan.IssueNumber, marker(p.plan))
+		body := agentsignature.Strip(candidate.Report.Documentation.PRBody) + fmt.Sprintf("\n\nRelated #%d\n\n%s", p.plan.IssueNumber, marker(p.plan))
 		if state.RunSignature != "" {
 			body += "\n\n" + state.RunSignature
 		}
@@ -584,60 +536,7 @@ func (p *publisher) publishPR(ctx context.Context, candidate Candidate) error {
 	if pr.State != "open" {
 		return fmt.Errorf("documentation PR is not open; reconcile its outcome")
 	}
-	return p.recordDocumentationPR(ctx, pr)
-}
-
-func (p *publisher) recordDocumentationPR(ctx context.Context, pr pullRequest) error {
-	if pr.State == "open" && p.state.PRNumber == 0 {
-		state := p.state
-		state.PRNumber, state.PRURL = pr.Number, pr.HTMLURL
-		if err := p.saveState(ctx, state); err != nil {
-			return err
-		}
-	}
-	if pr.State == "open" && p.state.Status == "publishing" {
-		if err := p.requestDocsReview(ctx, pr); err != nil {
-			return fmt.Errorf("request documentation review on PR #%d: %w", pr.Number, err)
-		}
-	}
-	return p.saveState(ctx, awaitingMerge(p.state, pr))
-}
-
-func (p *publisher) requestDocsReview(ctx context.Context, pr pullRequest) error {
-	login, err := p.client.API.RepositoryVariable(ctx, "AGENT_DOCS_REVIEWER")
-	if notFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	login = strings.TrimSpace(login)
-	if login == "" {
-		return nil
-	}
-	for _, user := range pr.RequestedReviewers {
-		if strings.EqualFold(user.Login, login) {
-			return nil
-		}
-	}
-	path := fmt.Sprintf("/pulls/%d", pr.Number)
-	reviews, err := p.client.API.List(ctx, path+"/reviews", "")
-	if err != nil {
-		return err
-	}
-	for _, raw := range reviews {
-		var review struct {
-			User        fixer.GitHubUser
-			SubmittedAt string `json:"submitted_at"`
-		}
-		if err := json.Unmarshal(raw, &review); err != nil {
-			return err
-		}
-		if review.SubmittedAt != "" && strings.EqualFold(review.User.Login, login) {
-			return nil
-		}
-	}
-	return p.client.Request(ctx, "POST", path+"/requested_reviewers", map[string][]string{"reviewers": {login}}, nil)
+	return p.saveState(ctx, awaitingMerge(state, pr))
 }
 
 func awaitingMerge(state Publication, pr pullRequest) Publication {
@@ -708,7 +607,7 @@ func (p *publisher) createDocumentationPR(ctx context.Context, title, body strin
 		state.PRAttempted = false
 		return 0, errors.Join(err, p.saveState(ctx, state), p.journal(action, "skipped"))
 	}
-	requestErr := p.client.Request(ctx, "POST", "/pulls", map[string]any{"title": title, "body": body, "head": state.Branch, "base": p.plan.DefaultBranch, "draft": false}, nil)
+	requestErr := p.client.Request(ctx, "POST", "/pulls", map[string]any{"title": title, "body": body, "head": state.Branch, "base": p.plan.DefaultBranch, "draft": true}, nil)
 	number, err := p.findDocumentationPR(ctx)
 	if err != nil {
 		return 0, err
@@ -731,7 +630,7 @@ func (p *publisher) revalidateBeforePublicationWrite(ctx context.Context) error 
 	if current.ProjectStatus != p.plan.Project.ReviewOptionID || current.IssueState != p.state.InitialIssueState {
 		return fmt.Errorf("issue or project status changed during documentation publication")
 	}
-	return p.checkCompetingDocumentationPR(ctx)
+	return nil
 }
 
 var closingKeyword = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)(?:#[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|https://github\.com/[^\s]+/issues/[0-9]+)`)

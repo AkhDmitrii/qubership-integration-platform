@@ -28,8 +28,6 @@ type Driver struct {
 	authorSessionRuntime string
 	authorProfile        experimentruntime.Profile
 	authorArchive        string
-	reviewRefreshSocket  string
-	providerTrace        openrouterusage.Trace
 	lastStaticCheck      *checkrunner.Record
 	checkInputs          *checkrunner.InputCache
 	failureKind          string
@@ -379,23 +377,14 @@ func (d *Driver) verifyArtifacts(response workcycle.Response, outputDir string) 
 		}
 		path, err := filepath.EvalSymlinks(ref)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("evidence file is missing: %q: %w", ref, err)
-			}
-			return fmt.Errorf("resolve evidence path %q: %w", ref, err)
+			return err
 		}
 		if !inside(outputDir, path) {
 			return fmt.Errorf("result evidence must be produced by the current invocation")
 		}
 		info, err := os.Stat(path)
-		if err != nil {
-			return fmt.Errorf("inspect evidence file %q: %w", ref, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("evidence path is not a regular file: %q", ref)
-		}
-		if info.Size() == 0 {
-			return fmt.Errorf("evidence file is empty: %q", ref)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("evidence must be a nonempty regular file: %s", ref)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -510,7 +499,7 @@ func (d *Driver) saveDocumentationDraft(ctx context.Context, report workcycle.Re
 	} else {
 		draft["pr_title"] = doc.PRTitle
 		draft["pr_body"] = doc.PRBody
-		draft["proposed_actions"] = []string{"publish a documentation-only pull request", "wait for human merge", "revalidate source issue and documentation basis before completion"}
+		draft["proposed_actions"] = []string{"publish a documentation-only draft pull request", "wait for human merge", "revalidate source issue and documentation basis before completion"}
 		patch, err := git(ctx, d.Config.Workspace, "diff", "--binary", "--no-ext-diff", "--no-textconv", d.base, "--")
 		if err != nil {
 			return err

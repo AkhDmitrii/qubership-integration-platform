@@ -7,12 +7,11 @@ import (
 
 // The caller serializes controllers across processes; Adapter has no compare-and-swap contract.
 type Controller struct {
-	adapter           Adapter
-	gate              chan struct{}
-	latch             *Result
-	lastRead          *State
-	lastReadUpdatedAt string
-	uncertain         *controllerWrite
+	adapter   Adapter
+	gate      chan struct{}
+	latch     *Result
+	lastRead  *State
+	uncertain *controllerWrite
 }
 type controllerWrite struct{ original, expected *State }
 
@@ -54,7 +53,6 @@ func (c *Controller) read(ctx context.Context) StateRead {
 		}
 	}
 	c.lastRead = cloneState(observed.State)
-	c.lastReadUpdatedAt = observed.updatedAt
 	return observed
 }
 func (c *Controller) persist(ctx context.Context, expected *State) bool {
@@ -109,7 +107,7 @@ func (c *Controller) settle(ctx context.Context, state *State, executable map[st
 			}
 			return c.recovery(state, reason), nil
 		}
-		confirmed, err := Transition(state, Event{Type: "effect-confirmed", EffectID: effect.ID, EffectResult: observation.Result}, TransitionContext{Internal: true, stateUpdatedAt: c.lastReadUpdatedAt})
+		confirmed, err := Transition(state, Event{Type: "effect-confirmed", EffectID: effect.ID, EffectResult: observation.Result}, TransitionContext{Internal: true})
 		if err != nil {
 			return Result{}, err
 		}
@@ -147,13 +145,9 @@ func (c *Controller) Handle(ctx context.Context, event Event) (Result, error) {
 		return c.recovery(state, binding), nil
 	}
 	context.Internal = false
-	context.stateUpdatedAt = observed.updatedAt
 	result, err := Transition(state, event, context)
 	if err != nil {
 		return Result{}, err
-	}
-	if event.Type == "status" {
-		return result, nil
 	}
 	previous := map[string]bool{}
 	if state != nil {

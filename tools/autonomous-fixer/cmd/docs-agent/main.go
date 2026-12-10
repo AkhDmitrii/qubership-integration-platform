@@ -63,40 +63,15 @@ func preparePRHead(ctx context.Context, client *docgithub.Client, source string,
 	}
 	return head, git(ctx, source, "cat-file", "-e", head.SHA+"^{commit}")
 }
-func githubToken(useOrgBot bool) (string, error) {
+func github(repo string) (*docgithub.Client, error) {
 	token := os.Getenv("GITHUB_TOKEN")
-	if token == "" && !useOrgBot {
+	if token == "" {
 		token = os.Getenv("GH_TOKEN")
 	}
 	if token == "" {
-		if useOrgBot {
-			return "", fmt.Errorf("GITHUB_TOKEN is required in organization account mode")
-		}
-		return "", fmt.Errorf("set GITHUB_TOKEN or GH_TOKEN")
+		return nil, fmt.Errorf("GitHub token is required")
 	}
-	return token, nil
-}
-
-func githubRepository(repo string) (*docgithub.Client, error) {
-	useOrgBot := os.Getenv("AGENT_USE_ORG_BOT") == "true"
-	token, err := githubToken(useOrgBot)
-	if err != nil {
-		return nil, err
-	}
-	return docgithub.NewClient(repo, token, docgithub.ClientOptions{UseOrgBot: useOrgBot})
-}
-
-func github(repo string) (*docgithub.Client, error) {
-	useOrgBot := os.Getenv("AGENT_USE_ORG_BOT") == "true"
-	token, err := githubToken(useOrgBot)
-	if err != nil {
-		return nil, err
-	}
-	projectToken := os.Getenv("AGENT_PROJECT_TOKEN")
-	if useOrgBot && projectToken == "" {
-		return nil, fmt.Errorf("organization bot mode requires AGENT_PROJECT_TOKEN")
-	}
-	return docgithub.NewClient(repo, token, docgithub.ClientOptions{ProjectToken: projectToken, UseOrgBot: useOrgBot})
+	return docgithub.NewClient(repo, token)
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
@@ -159,7 +134,7 @@ func run(ctx context.Context, args []string) error {
 			PublicationFailure: docgithub.PublicationFailure(*publicationFailure), PublicationAttempt: *publicationAttempt,
 		}, *signature)
 	case "verify-pr":
-		c, e := githubRepository(*repo)
+		c, e := github(*repo)
 		if e != nil {
 			return e
 		}
@@ -182,31 +157,14 @@ func run(ctx context.Context, args []string) error {
 				}
 			}
 		}
-		intake, e := docgithub.PrepareReview(ctx, client, *number, *project)
+		intake, e := docgithub.Prepare(ctx, client, *number, *project)
 		if e != nil {
-			if hold := docgithub.AsReviewHold(e); hold != nil {
-				return json.NewEncoder(os.Stdout).Encode(map[string]any{"skip_reason": hold.Reason, "related": hold, "message": hold.Message(client.Repository)})
+			if skip := docgithub.DiscoverySkipReason(e); *basis != "" && skip != "" {
+				return json.NewEncoder(os.Stdout).Encode(map[string]string{"skip_reason": skip})
 			}
 			return e
 		}
 		intake.Plan.RequestID = *requestID
-		if intake.Plan.Resolution != nil {
-			intake.Plan.PacketSHA256 = docgithub.Digest(intake.Plan.Resolution)
-			intake.Plan.ID = ""
-			intake.Plan.ID = docgithub.Digest(intake.Plan)
-			if e = intake.Plan.Validate(); e != nil {
-				return e
-			}
-			if e = os.Mkdir(*output, 0700); e != nil {
-				return e
-			}
-			if e = save(filepath.Join(*output, "plan.json"), intake.Plan); e != nil {
-				return e
-			}
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"base_sha": intake.Plan.BaseSHA, "resolution": true, "publication_checks": []any{},
-			})
-		}
 		refs := []string{intake.Plan.BaseSHA}
 		for _, pr := range intake.Issue.PRs {
 			refs = append(refs, pr.MergeSHA)
@@ -229,7 +187,8 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		if !intake.Complete {
-			packet.MarkImplementationIncomplete(intake.Limitations...)
+			packet.Complete = false
+			packet.Limitations = append(packet.Limitations, intake.Limitations...)
 		}
 		intake.Plan.PacketSHA256 = docgithub.Digest(packet)
 		intake.Plan.ID = ""
@@ -250,9 +209,6 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		task := fmt.Sprintf("Handle the documentation stage for %s#%d against source and help at %s. Read packet.json and the current repository. Automatic retrieval is heuristic; investigate limitations and affected consumers before declaring no change. Follow the controller-selected entry route. Record unrelated older help defects separately. Existing help edits are permitted. Do not modify product code, commit, push, or write to GitHub. A publisher handles delivery.\n\nFor a patch, verify help-only diff scope, actual source facts, changed-page structure and local links, and the existing help index build. Put generated checks and indexes outside the checkout. Product startup is unnecessary for source-verifiable prose. A successful no-change decision needs a specific English issue comment and source/help evidence.\n", *repo, *number, intake.Plan.BaseSHA)
-		if len(intake.Plan.RelatedDocumentation) > 0 {
-			task += "\nAssess the parent issue against current product help. The packet identifies the completed child reviews. Address only guidance that the parent still needs after those results.\n"
-		}
 		if e = os.WriteFile(filepath.Join(*output, "task.md"), []byte(task), 0600); e != nil {
 			return e
 		}
@@ -464,7 +420,7 @@ func validateActor(ctx context.Context, c *docgithub.Client, actor string) error
 }
 
 func classifyPacket(ctx context.Context, packet doctriage.Packet, keyFile string) (doctriage.Report, error) {
-	if !packet.CanClassify() {
+	if !packet.Complete {
 		report := doctriage.SkipIncomplete(packet, jev.DefaultModel)
 		return report, doctriage.ValidateReport(packet, report)
 	}

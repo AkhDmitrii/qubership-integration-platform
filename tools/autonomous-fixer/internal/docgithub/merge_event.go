@@ -73,11 +73,11 @@ func ReconcileDocumentationMerge(ctx context.Context, c *Client, event Documenta
 	if err := authorizeDocsEnabled(ctx, c); err != nil {
 		return Publication{}, err
 	}
-	identity, err := authorizePublisher(ctx, c)
+	login, err := authorizePublisher(ctx, c)
 	if err != nil {
 		return Publication{}, err
 	}
-	merge, err := readDocumentationMerge(ctx, c, event, identity.Login)
+	merge, err := readDocumentationMerge(ctx, c, event, login)
 	if err != nil {
 		return Publication{}, err
 	}

@@ -42,17 +42,16 @@ type Report struct {
 }
 
 type controller struct {
-	client    *fixer.GitHubClient
-	variables fixer.RepositoryVariables
-	options   Options
-	repo      fixer.Repository
-	authors   fixer.EngineeringAuthors
-	pr        agentpr.PullRequest
-	state     *fixer.State
-	issue     fixer.Issue
+	client, variables *fixer.GitHubClient
+	options           Options
+	repo              fixer.Repository
+	bot               fixer.GitHubUser
+	pr                agentpr.PullRequest
+	state             *fixer.State
+	issue             fixer.Issue
 }
 
-func Reconcile(ctx context.Context, client *fixer.GitHubClient, variables fixer.RepositoryVariables, options Options) (Report, error) {
+func Reconcile(ctx context.Context, client, variables *fixer.GitHubClient, options Options) (Report, error) {
 	c := controller{client: client, variables: variables, options: options}
 	report := Report{PullRequest: options.PullRequest, Status: "ineligible"}
 	if client == nil || variables == nil || options.PullRequest <= 0 {
@@ -89,11 +88,11 @@ func Reconcile(ctx context.Context, client *fixer.GitHubClient, variables fixer.
 	if err != nil || !fixer.Allowed(allowed, state.Initiator) {
 		return report, err
 	}
-	ancestor, err := c.ancestor(ctx, state.HostedPublication.SHA)
+	ancestor, err := c.ancestor(ctx, state.PilotPublication.SHA)
 	if err != nil || !ancestor {
 		return report, err
 	}
-	c.authors, err = client.EngineeringAuthors(ctx)
+	c.bot, err = agentpr.Bot(ctx, client)
 	if err != nil {
 		return report, err
 	}
@@ -117,7 +116,7 @@ func (c *controller) sourceIssue(ctx context.Context) (fixer.Issue, error) {
 func (c *controller) actors(ctx context.Context) (string, error) {
 	for _, flag := range []struct{ name, value string }{
 		{"AGENT_ENABLED", "true"},
-		{"AGENT_MODE", "hosted"},
+		{"AGENT_MODE", "pilot"},
 	} {
 		value, err := c.variables.RepositoryVariable(ctx, flag.name)
 		if err != nil || value != flag.value {
@@ -159,7 +158,7 @@ func (c *controller) current(ctx context.Context) error {
 	if live.ID != c.pr.ID || live.State != "open" || live.Merged || live.Head != c.pr.Head ||
 		live.Base.Ref != c.pr.Base.Ref || live.Base.SHA != c.pr.Base.SHA || live.MergeSHA != c.pr.MergeSHA ||
 		state.Generation != c.state.Generation || state.Contract.Version != c.state.Contract.Version ||
-		state.Initiator != c.state.Initiator || *state.HostedPublication != *c.state.HostedPublication {
+		state.Initiator != c.state.Initiator || *state.PilotPublication != *c.state.PilotPublication {
 		return errStale
 	}
 	issue, err := c.sourceIssue(ctx)
@@ -213,16 +212,11 @@ func (c *controller) reconcile(ctx context.Context, report *Report, allowed stri
 	}
 
 	seenReviews := map[int64]bool{}
-	staleReviews := map[int64]bool{}
 	seenFailures := map[string]bool{}
 	var inputs []revisionInput
-	for requestID, assignment := range book.assignments {
+	for _, assignment := range book.assignments {
 		for _, id := range assignment.ConsumedReviews() {
-			if book.results[requestID] == "stale" && assignment.Head != c.pr.Head.SHA {
-				staleReviews[id] = true
-			} else {
-				seenReviews[id] = true
-			}
+			seenReviews[id] = true
 		}
 		if created, err := time.Parse(time.RFC3339, assignment.CreatedAt); err == nil {
 			inputs = append(inputs, revisionInput{head: assignment.Head, createdAt: created})
@@ -283,7 +277,7 @@ func (c *controller) reconcile(ctx context.Context, report *Report, allowed stri
 			if oldestReview.IsZero() || review.SubmittedAt.Before(oldestReview) {
 				oldestReview = review.SubmittedAt
 			}
-		} else if staleReviews[review.ID] || lateReview(review, inputs, book.requests) {
+		} else if lateReview(review, inputs, book.requests) {
 			key := fmt.Sprintf("reconfirm:%d", review.ID)
 			message := fmt.Sprintf("The head changed before the agent could address [this review](#pullrequestreview-%d). If the feedback still applies, request changes again on the current head or use `/agent revise` with the review link.", review.ID)
 			if err := c.note(ctx, book, key, message); err != nil {
@@ -391,7 +385,7 @@ func requestBody(request autorequest.Request) (string, error) {
 		fmt.Fprintf(&body, "\n- [Changes requested by %s](#pullrequestreview-%d)", markdownText(review.Actor.Login), review.ID)
 	}
 	for _, failure := range request.Failures {
-		fmt.Fprintf(&body, "\n- Repair [failed job](%s): %s.", failure.URL, markdownText(failure.Name))
+		fmt.Fprintf(&body, "\n- CI failure in %s. %s", markdownText(failure.Name), markdownText(failure.Excerpt))
 	}
 	fmt.Fprint(&body, "\n\n", botFooter)
 	return body.String(), nil

@@ -2,7 +2,6 @@ package agentci
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -70,7 +69,7 @@ func inspectFailure(ctx context.Context, client *fixer.GitHubClient, check Check
 	var readSteps int
 	var logUnavailable bool
 	for _, step := range job.Steps {
-		if len(diagnostics) >= maxDiagnostics && !slices.ContainsFunc(diagnostics, isJestSuiteDiagnostic) {
+		if len(diagnostics) >= maxDiagnostics {
 			break
 		}
 		if step.Status != "completed" || step.Conclusion != "failure" {
@@ -125,7 +124,6 @@ func runnerFailure(text string) bool {
 }
 
 const maxDiagnostics = 3
-const maxDiagnosticBytes = 200
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 var logTimestamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S*\s+`)
@@ -142,38 +140,6 @@ type diagnosticPattern struct {
 
 const sourcePath = `[a-zA-Z0-9_.@/\\-]+`
 
-const jestFailurePrefix = "Jest reported a failure in "
-const jestCaseSeparator = " (test title SHA-256 prefix "
-
-var jestSuiteHeader = regexp.MustCompile(`^FAIL\s+(` + sourcePath + `\.(?:test|spec)\.[cm]?[jt]sx?)\s*(?:$|\()`)
-
-func isJestSuiteDiagnostic(excerpt string) bool {
-	return strings.HasPrefix(excerpt, jestFailurePrefix) && !strings.Contains(excerpt, jestCaseSeparator)
-}
-
-func jestSuiteForCase(excerpt string) string {
-	if !strings.HasPrefix(excerpt, jestFailurePrefix) {
-		return ""
-	}
-	base, _, found := strings.Cut(excerpt, jestCaseSeparator)
-	if !found {
-		return ""
-	}
-	return base + "."
-}
-
-func addJestCase(diagnostics []string, suite, title string) []string {
-	// Hash the title so only structured evidence enters the revision prompt.
-	digest := sha256.Sum256([]byte(title))
-	excerpt := fmt.Sprintf("%s%s%x).", strings.TrimSuffix(suite, "."), jestCaseSeparator, digest[:16])
-	if i := slices.Index(diagnostics, suite); i >= 0 {
-		diagnostics[i] = excerpt
-	} else if len(diagnostics) < maxDiagnostics && !slices.Contains(diagnostics, excerpt) {
-		diagnostics = append(diagnostics, excerpt)
-	}
-	return diagnostics
-}
-
 var diagnosticPatterns = []diagnosticPattern{
 	{regexp.MustCompile(`^(` + sourcePath + `\.tsx?)\((\d+),(\d+)\):\s+error (TS\d+):`), `TypeScript reported $4 at $1:$2:$3.`},
 	{regexp.MustCompile(`^(` + sourcePath + `\.go):(\d+):(\d+):\s+(?:undefined:|cannot |declared and not used:|syntax error:|missing |too many |not enough )`), `Go reported a source error at $1:$2:$3.`},
@@ -181,6 +147,7 @@ var diagnosticPatterns = []diagnosticPattern{
 	{regexp.MustCompile(`^(?:\[ERROR\]\s+)?(` + sourcePath + `\.java):(\d+(?::\d+)?): .*\[([A-Za-z][A-Za-z0-9]+)\]$`), `Checkstyle reported $3 at $1:$2.`},
 	{regexp.MustCompile(`^(` + sourcePath + `\.go):(\d+):(\d+): .*\(([a-z][a-z0-9]+)\)$`), `golangci-lint reported $4 at $1:$2:$3.`},
 	{regexp.MustCompile(`^--- FAIL:\s+(Test[A-Za-z0-9_]+(?:/[a-zA-Z0-9_.@-]+)*)\s+\(`), `Go reported a failure in $1.`},
+	{regexp.MustCompile(`^FAIL\s+(` + sourcePath + `\.(?:test|spec)\.[cm]?[jt]sx?)\s*(?:$|\()`), `Jest reported a failure in $1.`},
 	{regexp.MustCompile(`^\d+\)\s+\[[a-zA-Z0-9_-]+\]\s+›\s+(` + sourcePath + `\.spec\.[jt]s):(\d+):(\d+)\s+›`), `Playwright reported a failed test at $1:$2:$3.`},
 	{regexp.MustCompile(`^\[ERROR\]\s+([A-Za-z0-9_.$]+Test[A-Za-z0-9_.$]*)\s*»`), `Maven reported a failure in $1.`},
 }
@@ -213,37 +180,13 @@ func eslintPath(value string) string {
 func readDiagnostics(diagnostics []string, dependency *dependencyErrors, output, annotationPath string) []string {
 	annotationPath = eslintPath(annotationPath)
 	file := annotationPath
-	var jestSuite string
 	for line := range strings.SplitSeq(output, "\n") {
+		if len(diagnostics) >= maxDiagnostics {
+			break
+		}
 		line = ansiSequence.ReplaceAllString(line, "")
 		line = logTimestamp.ReplaceAllString(line, "")
 		line = strings.TrimSpace(strings.TrimPrefix(line, "##[error]"))
-		if match := jestSuiteHeader.FindStringSubmatch(line); match != nil {
-			file = annotationPath
-			jestSuite = jestFailurePrefix + match[1] + "."
-			if len(jestSuite) > maxDiagnosticBytes {
-				jestSuite = ""
-			} else if len(diagnostics) < maxDiagnostics && !slices.ContainsFunc(diagnostics, func(excerpt string) bool {
-				return excerpt == jestSuite || jestSuiteForCase(excerpt) == jestSuite
-			}) {
-				diagnostics = append(diagnostics, jestSuite)
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "Test Suites:") || strings.HasPrefix(line, "PASS ") {
-			jestSuite = ""
-		}
-		if title, ok := strings.CutPrefix(line, "● "); ok && jestSuite != "" {
-			if title == "Test suite failed to run" {
-				jestSuite = ""
-			} else {
-				diagnostics = addJestCase(diagnostics, jestSuite, title)
-			}
-			continue
-		}
-		if len(diagnostics) >= maxDiagnostics {
-			continue
-		}
 		if path := eslintPath(line); path != "" {
 			file = path
 			continue
@@ -251,7 +194,7 @@ func readDiagnostics(diagnostics []string, dependency *dependencyErrors, output,
 		if match := eslintFinding.FindStringSubmatch(line); match != nil {
 			if file != "" && match[3] == "error" {
 				value := fmt.Sprintf("ESLint reported %s at %s:%s:%s.", match[4], file, match[1], match[2])
-				if len(value) <= maxDiagnosticBytes && !slices.Contains(diagnostics, value) {
+				if len(value) <= 200 && !slices.Contains(diagnostics, value) {
 					diagnostics = append(diagnostics, value)
 				}
 			}
@@ -274,7 +217,7 @@ func readDiagnostics(diagnostics []string, dependency *dependencyErrors, output,
 				continue
 			}
 			value := string(diagnostic.pattern.ExpandString(nil, diagnostic.format, line, match))
-			if len(value) <= maxDiagnosticBytes && !slices.Contains(diagnostics, value) {
+			if len(value) <= 200 && !slices.Contains(diagnostics, value) {
 				diagnostics = append(diagnostics, value)
 			}
 			break
