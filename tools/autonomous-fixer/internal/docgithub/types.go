@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/docpacket"
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/fixer"
@@ -14,20 +15,44 @@ import (
 type Client struct {
 	API        *fixer.GitHubClient
 	Repository string
+	projectAPI *fixer.GitHubClient
+	useOrgBot  bool
 }
 
-func NewClient(repository, token string) (*Client, error) {
-	api, err := fixer.NewGitHubClient(repository, token, nil, "")
+type ClientOptions struct {
+	ProjectToken string
+	UseOrgBot    bool
+	HTTPClient   *http.Client
+	BaseURL      string
+}
+
+func NewClient(repository, token string, options ClientOptions) (*Client, error) {
+	api, err := fixer.NewGitHubClient(repository, token, options.HTTPClient, options.BaseURL)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{api, repository}, nil
+	client := &Client{API: api, Repository: repository, useOrgBot: options.UseOrgBot}
+	if !options.UseOrgBot {
+		client.projectAPI = api
+	} else if options.ProjectToken != "" {
+		client.projectAPI, err = fixer.NewGitHubClient(repository, options.ProjectToken, options.HTTPClient, options.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return client, nil
 }
 func (c *Client) Request(ctx context.Context, method, path string, body, target any) error {
 	return c.API.Request(ctx, method, path, body, target)
 }
 func (c *Client) GraphQL(ctx context.Context, query string, variables map[string]any, target any) error {
 	return c.API.GraphQL(ctx, query, variables, target)
+}
+func (c *Client) projectGraphQL(ctx context.Context, query string, variables map[string]any, target any) error {
+	if c.projectAPI == nil {
+		return fmt.Errorf("organization bot mode requires AGENT_PROJECT_TOKEN")
+	}
+	return c.projectAPI.GraphQL(ctx, query, variables, target)
 }
 
 type Project struct {
@@ -41,20 +66,22 @@ type Project struct {
 	DoneStatus     string `json:"done_status"`
 }
 type Plan struct {
-	PacketSHA256    string         `json:"packet_sha256,omitempty"`
-	IssueState      string         `json:"issue_state"`
-	RequestID       string         `json:"request_id,omitempty"`
-	Version         string         `json:"version"`
-	ID              string         `json:"id"`
-	Repository      string         `json:"repository"`
-	IssueNumber     int            `json:"issue_number"`
-	IssueNodeID     string         `json:"issue_node_id"`
-	IssueTitle      string         `json:"issue_title"`
-	IssueBodyHash   string         `json:"issue_body_hash"`
-	DefaultBranch   string         `json:"default_branch"`
-	BaseSHA         string         `json:"base_sha"`
-	Project         Project        `json:"project"`
-	ImplementingPRs []docpacket.PR `json:"implementing_prs"`
+	PacketSHA256         string                           `json:"packet_sha256,omitempty"`
+	IssueState           string                           `json:"issue_state"`
+	RequestID            string                           `json:"request_id,omitempty"`
+	Version              string                           `json:"version"`
+	ID                   string                           `json:"id"`
+	Repository           string                           `json:"repository"`
+	IssueNumber          int                              `json:"issue_number"`
+	IssueNodeID          string                           `json:"issue_node_id"`
+	IssueTitle           string                           `json:"issue_title"`
+	IssueBodyHash        string                           `json:"issue_body_hash"`
+	DefaultBranch        string                           `json:"default_branch"`
+	BaseSHA              string                           `json:"base_sha"`
+	Project              Project                          `json:"project"`
+	ImplementingPRs      []docpacket.PR                   `json:"implementing_prs"`
+	Resolution           *IntakeResolution                `json:"resolution,omitempty"`
+	RelatedDocumentation []docpacket.RelatedDocumentation `json:"related_documentation,omitempty"`
 }
 
 func Digest(v any) string {
@@ -65,10 +92,30 @@ func Digest(v any) string {
 func (p Plan) Validate() error {
 	id := p.ID
 	p.ID = ""
-	if p.Version != "docs-plan-v2" || (p.IssueState != "open" && p.IssueState != "closed") || p.Repository == "" || p.IssueNumber <= 0 || p.IssueNodeID == "" || p.IssueTitle == "" || p.IssueBodyHash == "" || len(p.BaseSHA) != 40 || p.DefaultBranch == "" || p.Project.ID == "" || p.Project.ItemID == "" || p.Project.StatusFieldID == "" || p.Project.ReviewOptionID == "" || p.Project.DoneOptionID == "" || len(p.ImplementingPRs) == 0 || id != Digest(p) {
+	if p.Version != "docs-plan-v2" || (p.IssueState != "open" && p.IssueState != "closed") || p.Repository == "" || p.IssueNumber <= 0 || p.IssueNodeID == "" || p.IssueTitle == "" || p.IssueBodyHash == "" || len(p.BaseSHA) != 40 || p.DefaultBranch == "" || p.Project.ID == "" || p.Project.ItemID == "" || p.Project.StatusFieldID == "" || p.Project.ReviewOptionID == "" || p.Project.DoneOptionID == "" || id != Digest(p) {
 		return fmt.Errorf("invalid documentation publication plan")
 	}
-	return nil
+	if p.Resolution == nil {
+		if len(p.ImplementingPRs) == 0 && len(p.RelatedDocumentation) == 0 {
+			return fmt.Errorf("documentation plan has no implementation or verified child reviews")
+		}
+		return nil
+	}
+	if p.IssueState != "closed" || len(p.ImplementingPRs) != 0 || len(p.RelatedDocumentation) != 0 {
+		return fmt.Errorf("documentation intake resolution requires a closed issue")
+	}
+	switch p.Resolution.Kind {
+	case resolveNotPlanned:
+		if p.Resolution.Canonical == nil {
+			return nil
+		}
+	case resolveDuplicate:
+		canonical := p.Resolution.Canonical
+		if canonical != nil && canonical.Issue > 0 && canonical.Issue != p.IssueNumber && canonical.CommentID > 0 && canonical.PlanID != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid documentation intake resolution")
 }
 
 type Current struct {

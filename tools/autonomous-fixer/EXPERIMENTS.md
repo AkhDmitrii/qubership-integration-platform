@@ -64,7 +64,7 @@ The tool paths file identifies Node, Maven, browsers, and baseline dependencies.
 
 The readiness manifest binds the source commit, issue, and role profile to hashed access, context, and environment evidence. It records reviewed evidence; it does not prove task correctness automatically. `refresh-context` updates only unstarted preparations.
 
-Codex uses an isolated copy of the selected ChatGPT subscription login; the copy is removed after execution and the original is unchanged. API-key authentication is rejected by this local pilot adapter. Free OpenCode profiles inherit no provider credentials and have no paid-provider fallback.
+The local experiment adapter requires ChatGPT subscription authentication for Codex. It copies the selected login into the isolated runtime directory and removes the copy after execution. Free OpenCode profiles inherit no provider credentials and have no paid-provider fallback.
 
 The runtime version is checked before inference: Codex 0.166.0 and OpenCode 2.2.6. OpenCode 2.2.6 fixes premature CLI exit while background shell commands are running. The recorder saves stdout JSONL, stderr, session files, timing, available token data, and host resource samples. Those samples include other host processes and the Docker VM; they are not a measurement of a GitHub runner limited to four CPUs and 16 GB.
 
@@ -104,7 +104,13 @@ experiment cleanup --root <campaign> --exclude-job <current-job> --apply
 
 The first command reports the removal list without deleting files. Cleanup requires successful terminal process records for the author and all three reviewers, plus an assessment listing each reviewer. It skips the current job and workspaces still used by a process. Interrupted and incomplete cycles remain intact.
 
-Only role-local `.m2/repository` and the enumerated npm `node_modules` directories are eligible. A dependency directory containing tracked source is retained. If an npm dependency tree contains logs or evidence, cleanup retains the containing top-level package and removes only unrelated package directories. Maven copies containing logs or evidence remain intact. Shared caches, the frozen baseline, candidate snapshots, patches, input packages, native session logs, usage metrics, evidence, and build outputs remain available. Build output directories can contain test reports, so this command preserves them in full. Reusing a cleaned workspace requires restoring its dependency copies first.
+Only role-local `.m2/repository` and the enumerated npm `node_modules` directories are eligible.
+A dependency directory containing tracked source is retained.
+If an npm dependency tree contains logs or evidence, cleanup retains the containing top-level package and removes only unrelated package directories.
+Maven copies containing logs or evidence remain intact.
+Shared caches, the frozen baseline, candidate snapshots, patches, input packages, native session logs, usage metrics, evidence, and build outputs remain available.
+Build output directories can contain test reports, so this command preserves them in full.
+Reusing a cleaned workspace requires restoring its dependency copies first.
 
 Before removal, cleanup writes the exact path list and SHA-256 hashes of every retained regular file under the job; symlink targets are recorded separately. It verifies those records after removal. Reports are stored under `<campaign>/retention/`. Cleanup uses its own lock and can reclaim completed cycles while a different cycle runs.
 
@@ -114,7 +120,14 @@ To run cleanup automatically before each new execution, create `<campaign>/reten
 
 A run means one issue/profile engineering cycle, including its reviews. Agents build, deploy, inspect logs, and verify the allocated test product themselves through ordinary tools. Inside a run, repeat the scenario on distinct data B in the same environment.
 
-Between runs, restore changed modules to the frozen baseline and reset product storage. Preserve the namespace, application images, and build and dependency caches. Recreate the PostgreSQL and OpenSearch data volumes; restart Consul and the brokers to clear their nonpersistent data. Stop application consumers before resetting storage and remove test micro domains. The provisioner reuses images with matching source hashes and builds changed modules. This also preserves the existing Go dependency layer, which sits before the product-source copy in the testing-service Dockerfile. Record fresh storage identities, the unchanged namespace identity, restored image references, and product health before treating the next run as comparable. Keep the earlier cold-reset attempts identifiable when comparing elapsed times.
+Between runs, restore changed modules to the frozen baseline and reset product storage.
+Preserve the namespace, application images, and build and dependency caches.
+Recreate the PostgreSQL and OpenSearch data volumes; restart Consul and the brokers to clear their nonpersistent data.
+Stop application consumers before resetting storage and remove test micro domains.
+The provisioner reuses images with matching source hashes and builds changed modules.
+This also preserves the existing Go dependency layer, which sits before the product-source copy in the testing-service Dockerfile.
+Record fresh storage identities, the unchanged namespace identity, restored image references, and product health before treating the next run as comparable.
+Keep the earlier cold-reset attempts identifiable when comparing elapsed times.
 
 Complete standard stack provisioning before product verification. A recoverable download failure requires resuming the provisioner through every selected service. A candidate requires platform readiness and verified test-data cleanup; bypassing a dependency wait or disabling session logging does not meet that requirement. Keep a run with unresolved infrastructure failures separate from completed comparisons.
 

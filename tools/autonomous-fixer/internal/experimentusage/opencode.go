@@ -12,6 +12,7 @@ import (
 )
 
 // The subprocess emits counters and model identifiers, never message text.
+// editorconfig-checker-disable: preserve Python indentation.
 const sqliteUsageScript = `import json, sqlite3, sys
 from pathlib import Path
 conn = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
@@ -29,6 +30,8 @@ print(json.dumps({'sessions': sessions, 'messages': messages}))
 conn.rollback()
 conn.close()
 `
+
+// editorconfig-checker-enable
 
 type openCodeTokens struct {
 	Input     *int64 `json:"input"`

@@ -72,6 +72,17 @@ func (a *GitHubAdapter) Context(ctx context.Context, event *Event) (TransitionCo
 	result := TransitionContext{Task: a.Task, WorkflowSHA: a.Task.TrustedSHA, AllowedActors: actors, Mode: a.Mode,
 		IssueUnavailable:    issue.Number != a.Task.IssueNumber || issue.State != "open" || !issue.ReadyForAgent(),
 		RequirementsCurrent: a.state != nil && a.state.Contract.matchesRequirements(issue.Requirements())}
+	if event != nil && !event.admissionTime.IsZero() && Allowed(actors, event.Actor) &&
+		((a.state == nil && !result.IssueUnavailable) || (event.Type == "requirements" && !result.RequirementsCurrent)) {
+		items, err := a.Client.List(ctx, fmt.Sprintf("/issues/%d/comments", issue.Number), "")
+		if err != nil {
+			return result, err
+		}
+		result.Task.issueComments, err = selectIssueComments(items, *event, actors, a.Store.authors)
+		if err != nil {
+			return result, err
+		}
+	}
 	if event != nil && event.Source.Kind == "workflow" {
 		execution, err := a.execution(event.ExecutionID)
 		if err != nil || event.Source.RunID <= 0 || event.Source.RunAttempt <= 0 {
@@ -137,8 +148,8 @@ func (a *GitHubAdapter) Perform(ctx context.Context, effect Effect) error {
 		return err
 	}
 	switch effect.Kind {
-	case "report-pilot":
-		return a.postPilotReport(ctx, effect)
+	case "report-hosted":
+		return a.postHostedReport(ctx, effect)
 	case "dispatch":
 		var response struct {
 			RunID int64 `json:"workflow_run_id"`
@@ -175,7 +186,7 @@ func (a *GitHubAdapter) Perform(ctx context.Context, effect Effect) error {
 		a.cancellations[effect.ID] = true
 		return nil
 	default:
-		return fmt.Errorf("publication is disabled in the model-free prototype")
+		return fmt.Errorf("publication is disabled in fake mode")
 	}
 }
 
@@ -247,8 +258,8 @@ func (a *GitHubAdapter) Observe(ctx context.Context, effect Effect) (Observation
 	if effect.Kind == "publish" {
 		return Observation{Status: "unknown"}, nil
 	}
-	if effect.Kind == "report-pilot" {
-		return a.observePilotReport(ctx, effect)
+	if effect.Kind == "report-hosted" {
+		return a.observeHostedReport(ctx, effect)
 	}
 	if effect.Kind == "dispatch" {
 		return a.observeDispatch(ctx, *execution)
@@ -269,7 +280,7 @@ func (a *GitHubAdapter) Observe(ctx context.Context, effect Effect) (Observation
 	return Observation{Status: "unknown"}, nil
 }
 
-func SyncStopLabels(ctx context.Context, client *GitHubClient, issue int64, state *State) error {
+func SyncStopLabels(ctx context.Context, client *GitHubClient, writer GitHubUser, issue int64, state *State) error {
 	desired, owned := make(map[string]bool), make(map[string]bool)
 	for _, reason := range StopReasons {
 		owned["needs-human:"+reason] = true
@@ -303,18 +314,18 @@ func SyncStopLabels(ctx context.Context, client *GitHubClient, issue int64, stat
 				if status, ok := err.(*HTTPError); !ok || status.Status != 404 {
 					return err
 				}
-				if err := client.Request(ctx, "POST", "/labels", map[string]string{"name": label, "color": "FBCA04", "description": "The agent needs an action from an allowed user."}, nil); err != nil {
+				if err := client.writeIssue(ctx, writer, "POST", "/labels", map[string]string{"name": label, "color": "FBCA04", "description": "The agent needs an action from an allowed user."}, nil); err != nil {
 					return err
 				}
 			}
-			if err := client.Request(ctx, "POST", fmt.Sprintf("/issues/%d/labels", issue), map[string]any{"labels": []string{label}}, nil); err != nil {
+			if err := client.writeIssue(ctx, writer, "POST", fmt.Sprintf("/issues/%d/labels", issue), map[string]any{"labels": []string{label}}, nil); err != nil {
 				return err
 			}
 		}
 	}
 	for label := range current {
 		if owned[label] && !desired[label] {
-			if err := client.Request(ctx, "DELETE", fmt.Sprintf("/issues/%d/labels/%s", issue, url.PathEscape(label)), nil, nil); err != nil {
+			if err := client.writeIssue(ctx, writer, "DELETE", fmt.Sprintf("/issues/%d/labels/%s", issue, url.PathEscape(label)), nil, nil); err != nil {
 				return err
 			}
 		}

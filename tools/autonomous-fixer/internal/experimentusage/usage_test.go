@@ -118,6 +118,7 @@ func TestOpenCodeNativeTotals(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(db), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// editorconfig-checker-disable: preserve Python indentation.
 	script := `import sqlite3, json, sys
 c=sqlite3.connect(sys.argv[1])
 c.executescript('CREATE TABLE session_v2(id TEXT,model TEXT,tokens_input INTEGER,tokens_output INTEGER,tokens_reasoning INTEGER,tokens_cache_read INTEGER,tokens_cache_write INTEGER);CREATE TABLE session_message(id INTEGER PRIMARY KEY,session_id TEXT,type TEXT,data TEXT);')
@@ -125,6 +126,7 @@ c.execute('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?)',('session',json.dumps(
 for kind,model,tokens in [('assistant',{'providerID':'opencode','id':'beam-free'},{'input':70,'output':12,'reasoning':7,'cache':{'read':150,'write':2}}),('compaction',{'providerID':'opencode','modelID':'other'},{'input':20,'output':5,'reasoning':2,'cache':{'read':40,'write':1}})]:
  c.execute('INSERT INTO session_message(session_id,type,data) VALUES (?,?,?)',('session',kind,json.dumps({'model':model,'tokens':tokens,'text':'must never be emitted'})))
 c.commit()`
+	// editorconfig-checker-enable
 	if out, err := exec.Command("python3", "-c", script, db).CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %v %s", err, out)
 	}

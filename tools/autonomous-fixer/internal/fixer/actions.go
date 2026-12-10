@@ -8,10 +8,12 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ActionConfig struct {
-	Client, Variables                                        *GitHubClient
+	Client                                                   *GitHubClient
+	Variables                                                RepositoryVariables
 	Repository, EventName, Actor, TriggeringActor, Ref, Mode string
 	Enabled                                                  bool
 	ScopePaths                                               []string
@@ -20,8 +22,9 @@ type ActionConfig struct {
 	RunID                                                    int64
 	RunAttempt                                               int
 	Checkpoint                                               *Checkpoint
-	PilotResult                                              *PilotResult
-	PilotPublication                                         *PilotPublication
+	HostedResult                                             *HostedResult
+	HostedPublication                                        *HostedPublication
+	HostedMetricsDir                                         string
 }
 
 func (cfg ActionConfig) IsCompletionEvent() bool {
@@ -36,39 +39,40 @@ func (cfg ActionConfig) allowedActors(ctx context.Context) (string, error) {
 	if enabled != "true" {
 		return "", fmt.Errorf("AGENT_ENABLED must be true")
 	}
-	if cfg.Mode == "pilot" {
+	if cfg.Mode == "hosted" {
 		mode, err := cfg.Variables.RepositoryVariable(ctx, "AGENT_MODE")
 		if err != nil {
 			return "", err
 		}
-		if mode != "pilot" {
-			return "", fmt.Errorf("AGENT_MODE must be pilot")
+		if mode != "hosted" {
+			return "", fmt.Errorf("AGENT_MODE must be hosted")
 		}
 	}
 	return cfg.Variables.RepositoryVariable(ctx, "AGENT_ALLOWED_ACTORS")
 }
 
 type ActionResult struct {
-	Outputs    map[string]string
-	Result     *Result
-	Checkpoint *Checkpoint
-	Dispatch   *DispatchDiagnostic
+	Outputs           map[string]string
+	Result            *Result
+	Checkpoint        *Checkpoint
+	Dispatch          *DispatchDiagnostic
+	CommandReplyError error
 }
 type Checkpoint struct {
-	SchemaVersion   int           `json:"schemaVersion"`
-	Mode            string        `json:"mode"`
-	Repository      string        `json:"repository,omitempty"`
-	TaskID          string        `json:"taskId"`
-	IssueNumber     int64         `json:"issueNumber"`
-	AttemptID       string        `json:"attemptId,omitempty"`
-	ExecutionID     string        `json:"executionId"`
-	Generation      int           `json:"generation"`
-	ContractVersion int           `json:"contractVersion"`
-	Run             RunIdentity   `json:"run"`
-	TrustedSHA      string        `json:"trustedSha"`
-	Contract        Contract      `json:"contract"`
-	Answers         []PilotAnswer `json:"answers,omitempty"`
-	RevisionSHA256  string        `json:"revisionSha256,omitempty"`
+	SchemaVersion   int            `json:"schemaVersion"`
+	Mode            string         `json:"mode"`
+	Repository      string         `json:"repository,omitempty"`
+	TaskID          string         `json:"taskId"`
+	IssueNumber     int64          `json:"issueNumber"`
+	AttemptID       string         `json:"attemptId,omitempty"`
+	ExecutionID     string         `json:"executionId"`
+	Generation      int            `json:"generation"`
+	ContractVersion int            `json:"contractVersion"`
+	Run             RunIdentity    `json:"run"`
+	TrustedSHA      string         `json:"trustedSha"`
+	Contract        Contract       `json:"contract"`
+	Answers         []HostedAnswer `json:"answers,omitempty"`
+	RevisionSHA256  string         `json:"revisionSha256,omitempty"`
 }
 type actionSession struct {
 	cfg       ActionConfig
@@ -106,7 +110,7 @@ func actionIssue(cfg ActionConfig) (int64, error) {
 }
 func loadAction(ctx context.Context, cfg ActionConfig) (*actionSession, error) {
 	if !cfg.Enabled || !validExecutionMode(cfg.Mode) {
-		return nil, fmt.Errorf("AGENT_ENABLED must be true and AGENT_MODE must be fake or pilot")
+		return nil, fmt.Errorf("AGENT_ENABLED must be true and AGENT_MODE must be fake or hosted")
 	}
 	if cfg.Client == nil || cfg.Variables == nil || cfg.Payload.Repository.FullName != cfg.Repository {
 		return nil, fmt.Errorf("repository context does not match")
@@ -128,12 +132,12 @@ func loadAction(ctx context.Context, cfg ActionConfig) (*actionSession, error) {
 	if session.issue.Number != issueNumber || (len(session.issue.PullRequest) > 0 && string(session.issue.PullRequest) != "null") {
 		return nil, fmt.Errorf("target is not an issue")
 	}
-	bot, err := cfg.Client.User(ctx, "github-actions[bot]")
+	authors, err := cfg.Client.EngineeringAuthors(ctx)
 	if err != nil {
 		return nil, err
 	}
-	session.bot = bot
-	store := NewCommentStore(cfg.Client, cfg.Repository, issueNumber, bot.ID, fmt.Sprintf("qip-%d", issueNumber))
+	session.bot = authors.Actions
+	store := NewEngineeringCommentStore(cfg.Client, cfg.Repository, issueNumber, authors, fmt.Sprintf("qip-%d", issueNumber))
 	observed, err := store.ReadState(ctx)
 	if err != nil {
 		return nil, err
@@ -234,6 +238,7 @@ func (s *actionSession) callback(kind string, id int64) Event {
 }
 func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 	payload := s.cfg.Payload
+	var eventTime string
 	if s.cfg.EventName == "issue_comment" {
 		var current Comment
 		if err := s.cfg.Client.Request(ctx, "GET", fmt.Sprintf("/issues/comments/%d", payload.Comment.ID), nil, &current); err != nil {
@@ -243,6 +248,7 @@ func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 			return nil, nil
 		}
 		payload.Issue = s.issue
+		eventTime = current.CreatedAt
 	}
 	if s.cfg.EventName == "issues" && payload.Action == "edited" {
 		if payload.Issue.ID != s.issue.ID || payload.Issue.Title != s.issue.Title || !reflect.DeepEqual(payload.Issue.Body, s.issue.Body) {
@@ -258,7 +264,9 @@ func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		var laterRemoval int64
+		var laterRemoval, firstAssignment int64
+		var firstAssignmentTime string
+		labelChanges := 0
 		for _, data := range raw {
 			var event struct {
 				ID        int64      `json:"id"`
@@ -273,6 +281,12 @@ func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 			if event.Label.Name != "ready-for-agent" {
 				continue
 			}
+			if event.Event == "labeled" || event.Event == "unlabeled" {
+				labelChanges++
+			}
+			if event.Event == "labeled" && event.Actor.ID == payload.Sender.ID {
+				firstAssignment, firstAssignmentTime = event.ID, event.CreatedAt
+			}
 			if event.Event == "unlabeled" && event.ID > laterRemoval {
 				laterRemoval = event.ID
 			}
@@ -281,7 +295,11 @@ func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 					return nil, fmt.Errorf("label event identity is ambiguous")
 				}
 				labelID = event.ID
+				eventTime = event.CreatedAt
 			}
+		}
+		if labelID == 0 && labelChanges == 1 && s.state == nil && payload.Action == "labeled" && s.issue.ReadyForAgent() {
+			labelID, eventTime = firstAssignment, firstAssignmentTime
 		}
 		if labelID == 0 {
 			return nil, fmt.Errorf("label event identity is unavailable")
@@ -290,7 +308,18 @@ func (s *actionSession) currentEvent(ctx context.Context) (*Event, error) {
 			return nil, nil
 		}
 	}
-	return DecodeGitHubEvent(s.cfg.EventName, payload, s.cfg.Repository, s.state, labelID), nil
+	event := DecodeGitHubEvent(s.cfg.EventName, payload, s.cfg.Repository, s.state, labelID)
+	if event != nil && (event.shortAnswer || event.Type == "retry") {
+		event.commentCreatedAt = &eventTime
+	}
+	if s.state == nil && s.cfg.Mode == "hosted" && event != nil && (event.Type == "fix" || event.Type == "label-added") {
+		cutoff, err := time.Parse(time.RFC3339Nano, eventTime)
+		if err != nil {
+			return nil, fmt.Errorf("cannot determine when the assignment event occurred")
+		}
+		event.admissionTime = cutoff
+	}
+	return event, nil
 }
 func (s *actionSession) validateCheckpoint(checkpoint *Checkpoint) error {
 	if checkpoint == nil {
@@ -301,8 +330,8 @@ func (s *actionSession) validateCheckpoint(checkpoint *Checkpoint) error {
 		checkpoint.Run != (RunIdentity{RunID: s.run.ID, RunAttempt: s.run.RunAttempt}) || checkpoint.TrustedSHA != s.run.HeadSHA || !reflect.DeepEqual(checkpoint.Contract, s.state.Contract) {
 		return fmt.Errorf("checkpoint does not match the observed execution")
 	}
-	if checkpoint.Mode == "pilot" && (checkpoint.Repository != s.state.Repository || checkpoint.AttemptID != s.execution.AttemptID || !reflect.DeepEqual(checkpoint.Answers, pilotAnswers(s.state))) {
-		return fmt.Errorf("pilot checkpoint does not match the attempt")
+	if checkpoint.Mode == "hosted" && (checkpoint.Repository != s.state.Repository || checkpoint.AttemptID != s.execution.AttemptID || !reflect.DeepEqual(checkpoint.Answers, hostedAnswers(s.state))) {
+		return fmt.Errorf("hosted checkpoint does not match the attempt")
 	}
 	return nil
 }
@@ -340,10 +369,14 @@ func (s *actionSession) artifact(ctx context.Context, run WorkflowRun, name stri
 }
 
 func (s *actionSession) workerArtifactName() string {
-	if s.execution.Mode == "pilot" {
-		return pilotArtifactName(RunIdentity{RunID: s.run.ID, RunAttempt: s.run.RunAttempt})
+	if s.execution.Mode == "hosted" {
+		return hostedArtifactName(RunIdentity{RunID: s.run.ID, RunAttempt: s.run.RunAttempt})
 	}
 	return fmt.Sprintf("agent-checkpoint-%d-%d", s.run.ID, s.run.RunAttempt)
+}
+
+func (s *actionSession) metricsArtifact(ctx context.Context) (int64, error) {
+	return s.artifact(ctx, *s.run, fmt.Sprintf("agent-hosted-metrics-%d-%d", s.run.ID, s.run.RunAttempt))
 }
 
 func (s *actionSession) activeWorker() bool {
@@ -367,15 +400,21 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 			}
 			output.Outputs["run_id"] = strconv.FormatInt(session.run.ID, 10)
 			output.Outputs["run_attempt"] = strconv.Itoa(session.run.RunAttempt)
-			if session.activeWorker() && session.run.Conclusion == "success" {
-				name := session.workerArtifactName()
-				id, err := session.artifact(ctx, *session.run, name)
-				if err != nil {
-					return output, err
+			if session.activeWorker() {
+				if session.run.Conclusion == "success" {
+					name := session.workerArtifactName()
+					id, err := session.artifact(ctx, *session.run, name)
+					if err != nil {
+						return output, err
+					}
+					output.Outputs["artifact_name"] = name
+					output.Outputs["artifact_id"] = strconv.FormatInt(id, 10)
+					output.Outputs["download"] = "true"
+				} else if session.execution.Mode == "hosted" {
+					if id, err := session.metricsArtifact(ctx); err == nil {
+						output.Outputs["metrics_artifact_id"] = strconv.FormatInt(id, 10)
+					}
 				}
-				output.Outputs["artifact_name"] = name
-				output.Outputs["artifact_id"] = strconv.FormatInt(id, 10)
-				output.Outputs["download"] = "true"
 			}
 			output.Outputs["process"] = "true"
 		} else if cfg.EventName == "workflow_dispatch" {
@@ -415,13 +454,13 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 			if err != nil {
 				return output, err
 			}
-			if current.IssueUnavailable || (e.Mode == "pilot" && !current.RequirementsCurrent) || !Allowed(current.AllowedActors, s.Initiator) || !session.activeWorker() {
+			if current.IssueUnavailable || (e.Mode == "hosted" && !current.RequirementsCurrent) || !Allowed(current.AllowedActors, s.Initiator) || !session.activeWorker() {
 				return output, fmt.Errorf("worker admission is no longer valid")
 			}
 			checkpoint := &Checkpoint{SchemaVersion: SchemaVersion, Mode: executionMode(e.Mode), TaskID: s.TaskID, IssueNumber: s.IssueNumber, ExecutionID: e.ID, Generation: e.Generation, ContractVersion: e.ContractVersion, Run: *e.Run, TrustedSHA: e.TrustedSHA, Contract: s.Contract}
-			if e.Mode == "pilot" {
+			if e.Mode == "hosted" {
 				checkpoint.Repository, checkpoint.AttemptID = s.Repository, e.AttemptID
-				checkpoint.Answers = pilotAnswers(s)
+				checkpoint.Answers = hostedAnswers(s)
 			}
 			output.Checkpoint = checkpoint
 			output.Outputs["base_sha"] = s.Contract.BaseSHA
@@ -438,14 +477,26 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 		}
 		result, err := controller.Handle(ctx, session.callback("run-started", 1))
 		output.Result = &result
-		if err == nil && result.Disposition == "accepted" {
-			output.Outputs["admitted"] = "true"
+		if err == nil {
+			output.CommandReplyError = session.adapter.repairDispatchReply(ctx, result.State, session.execution.ID)
+			if result.Disposition == "accepted" {
+				output.Outputs["admitted"] = "true"
+			}
 		}
 		return output, err
 	case "control":
 		var result Result
 		if cfg.IsCompletionEvent() {
 			if err := session.completion(ctx); err != nil {
+				return output, err
+			}
+			if session.execution.Mode == "hosted" && session.execution.Run != nil && session.execution.Run.RunID == session.run.ID && session.run.RunAttempt > session.execution.Run.RunAttempt {
+				result, err = session.retryFailedWorker(ctx, controller)
+				output.Result = &result
+				output.Dispatch = session.adapter.dispatch
+				if err == nil && result.Disposition == "accepted" {
+					err = SyncStopLabels(ctx, cfg.Client, session.adapter.Store.authors.Writer(), session.issue.Number, result.State)
+				}
 				return output, err
 			}
 			if session.activeWorker() {
@@ -481,23 +532,58 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 			if event == nil {
 				return output, nil
 			}
-			if session.issue.State != "open" && event.Type != "stop" && event.Type != "status" && event.Type != "label-removed" {
+			command := event.dispatchCommand()
+			if session.issue.State != "open" && command == nil && event.Type != "stop" && event.Type != "status" && event.Type != "label-removed" {
 				return output, fmt.Errorf("issue is not open")
 			}
+			var reply *Comment
+			if command != nil {
+				if session.adapter.Store.authors.Contains(cfg.Payload.Comment.User) {
+					return output, nil
+				}
+				reply, eventErr = session.adapter.findAgentComment(ctx, nil, commandReplyMarker(*event))
+				if eventErr != nil {
+					return output, eventErr
+				}
+				if reply != nil && session.state.commandExecution(*command) == nil {
+					output.Result = &Result{State: session.state, Disposition: "ignored", Reason: "Event already handled."}
+					return output, nil
+				}
+			}
 			result, err = controller.Handle(ctx, *event)
+			if command != nil && err == nil {
+				controllerRun := &RunIdentity{RunID: cfg.RunID, RunAttempt: cfg.RunAttempt}
+				output.CommandReplyError = session.adapter.replyToDispatchCommand(ctx, *command, reply, result, controllerRun)
+			}
+			if event.Type == "answer" && err == nil && result.State != nil && result.Disposition != "recovery-required" && result.Reason != actorNotAllowed {
+				err = session.adapter.replyToCommand(ctx, *event, "answer", answerReply(*event, result))
+			}
+			if event.Type == "status" {
+				output.Result = &result
+				if err == nil && result.Disposition == "status" {
+					err = session.adapter.replyToStatus(ctx, *event, result.State)
+				}
+				return output, err
+			}
 		}
 		output.Result = &result
 		output.Dispatch = session.adapter.dispatch
+		if err == nil && cfg.EventName == "workflow_dispatch" && !cfg.IsCompletionEvent() {
+			output.CommandReplyError = session.adapter.repairDispatchReply(ctx, result.State, "")
+		}
+		if err == nil && cfg.IsCompletionEvent() {
+			output.CommandReplyError = session.adapter.repairDispatchReply(ctx, result.State, session.execution.ID)
+		}
 		if cfg.IsCompletionEvent() && err == nil && result.Disposition == "ignored" && result.State != nil {
-			err = session.adapter.repairPilotReport(ctx, RunIdentity{RunID: session.run.ID, RunAttempt: session.run.RunAttempt})
+			err = session.adapter.repairHostedReport(ctx, RunIdentity{RunID: session.run.ID, RunAttempt: session.run.RunAttempt})
 		}
 		if err == nil && result.State != nil && result.Disposition != "recovery-required" {
-			err = SyncStopLabels(ctx, cfg.Client, session.issue.Number, result.State)
+			err = SyncStopLabels(ctx, cfg.Client, session.adapter.Store.authors.Writer(), session.issue.Number, result.State)
 		}
-		if cfg.IsCompletionEvent() && err == nil && result.State != nil && result.State.Phase == "awaiting-publication" && result.State.PilotCandidate != nil {
-			candidate := result.State.PilotCandidate
+		if cfg.IsCompletionEvent() && err == nil && result.State != nil && result.State.Phase == "awaiting-publication" && result.State.HostedCandidate != nil {
+			candidate := result.State.HostedCandidate
 			if candidate.Run.RunID == session.run.ID && candidate.Run.RunAttempt == session.run.RunAttempt {
-				output.Outputs["pilot_candidate"] = "true"
+				output.Outputs["hosted_candidate"] = "true"
 				if cfg.EventName == "workflow_run" || session.completionNotifier() {
 					output.Outputs["automatic_publish"] = "true"
 				}
@@ -507,14 +593,14 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 		}
 		return output, err
 	case "route-publish", "publish", "confirm-publish":
-		if executionMode(cfg.Mode) == "pilot" {
+		if executionMode(cfg.Mode) == "hosted" {
 			return session.publishAction(ctx, mode, output)
 		}
 		if mode == "route-publish" {
 			return output, nil
 		}
 		if mode == "confirm-publish" {
-			return output, fmt.Errorf("pilot mode is required to confirm publication")
+			return output, fmt.Errorf("hosted mode is required to confirm publication")
 		}
 		actors, err := cfg.allowedActors(ctx)
 		if err != nil {
@@ -523,7 +609,7 @@ func RunAction(ctx context.Context, mode string, cfg ActionConfig) (ActionResult
 		if !Allowed(actors, cfg.Actor, cfg.TriggeringActor) {
 			return output, fmt.Errorf("actor is not allowed")
 		}
-		result := Result{State: session.state, Disposition: "disabled", Reason: "Publication is disabled in the model-free prototype."}
+		result := Result{State: session.state, Disposition: "disabled", Reason: "Publication is disabled in fake mode."}
 		output.Result = &result
 		return output, nil
 	default:
@@ -537,17 +623,25 @@ func (s *actionSession) handleWorkerResult(ctx context.Context, controller *Cont
 	decision.Reason = "environment-blocked"
 	decision.Question = "The worker ended without a confirmed checkpoint. Inspect the run before continuing."
 	decision.ResumeCondition = "An allowed user resolves the worker failure or stops the task."
-	if s.execution.Mode == "pilot" {
-		decision.Question = "The pilot worker produced no usable candidate. Inspect the run and its evidence before continuing."
+	if s.execution.Mode == "hosted" {
+		decision.Question = "The hosted worker produced no usable candidate. Inspect the run and its evidence before continuing."
 	}
 	if s.run.Conclusion != "success" {
+		if s.execution.Mode == "hosted" && s.cfg.HostedMetricsDir != "" {
+			usage, err := LoadHostedUsage(s.cfg.HostedMetricsDir, s.state.TaskID)
+			if err == nil && usage != nil {
+				if id, err := s.metricsArtifact(ctx); err == nil {
+					decision.HostedIssueResult = &HostedIssueResult{Run: *s.execution.Run, ArtifactID: id, ReportSHA256: usage.SHA256, Signature: usage.Signature}
+				}
+			}
+		}
 		return controller.Handle(ctx, decision)
 	}
 	id, err := s.artifact(ctx, *s.run, s.workerArtifactName())
 	if err != nil {
 		return Result{}, err
 	}
-	if s.execution.Mode != "pilot" {
+	if s.execution.Mode != "hosted" {
 		if err := s.validateCheckpoint(s.cfg.Checkpoint); err != nil {
 			return Result{}, err
 		}
@@ -556,10 +650,10 @@ func (s *actionSession) handleWorkerResult(ctx context.Context, controller *Cont
 		decision.ResumeCondition = "An allowed user answers this version of the question."
 		return controller.Handle(ctx, decision)
 	}
-	result := s.cfg.PilotResult
+	result := s.cfg.HostedResult
 	if result != nil && s.validateCheckpoint(&result.Checkpoint) == nil && result.Outcome == "author-reported-fixed" {
-		event := s.callback("pilot-candidate", 4)
-		event.PilotCandidate = &PilotCandidate{ExecutionID: s.execution.ID, Generation: s.execution.Generation, ContractVersion: s.execution.ContractVersion,
+		event := s.callback("hosted-candidate", 4)
+		event.HostedCandidate = &HostedCandidate{ExecutionID: s.execution.ID, Generation: s.execution.Generation, ContractVersion: s.execution.ContractVersion,
 			Run: *s.execution.Run, ArtifactID: id, CandidateSHA256: result.CandidateSHA256, ReportSHA256: result.ReportSHA256, Signature: result.Signature}
 		observed, err := controller.Handle(ctx, event)
 		if err != nil || observed.Disposition != "ignored" {
@@ -581,7 +675,7 @@ func (s *actionSession) handleWorkerResult(ctx context.Context, controller *Cont
 		}
 		decision.ResumeCondition = "An allowed user answers this question or stops the task."
 		if result.Signature != nil {
-			decision.PilotIssueResult = &PilotIssueResult{Run: *s.execution.Run, ArtifactID: id, ReportSHA256: result.ReportSHA256, Signature: *result.Signature}
+			decision.HostedIssueResult = &HostedIssueResult{Run: *s.execution.Run, ArtifactID: id, ReportSHA256: result.ReportSHA256, Signature: *result.Signature}
 		}
 		return controller.Handle(ctx, decision)
 	}
@@ -590,8 +684,13 @@ func (s *actionSession) handleWorkerResult(ctx context.Context, controller *Cont
 }
 
 func ParseScopes(value string) []string {
-	if strings.TrimSpace(value) == "" {
-		return nil
+	if value == "" {
+		return []string{
+			"ai-service", "bom", "checkstyle", "dbaas", "e2e", "engine", "help", "infrastructure",
+			"integration-build-maven-plugin", "integration-build-pipeline", "micro-engine", "parents",
+			"runtime-catalog", "schemas", "sessions-management", "testing-service", "ui", "vscode-extension",
+			"pom.xml", "package.json", "package-lock.json", "lombok.config",
+		}
 	}
 	parts := strings.Split(value, ",")
 	for i := range parts {

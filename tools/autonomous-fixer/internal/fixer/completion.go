@@ -7,7 +7,7 @@ import (
 )
 
 func (s *actionSession) completionNotifier() bool {
-	const login = "github-actions[bot]"
+	const login = ActionsBotLogin
 	sender := s.cfg.Payload.Sender
 	return s.cfg.EventName == "workflow_dispatch" && s.cfg.Inputs["operation"] == "reconcile-run" && s.bot.ID > 0 && sender.ID == s.bot.ID && sender.Type == "Bot" && sender.Login == login && s.cfg.Actor == login && s.cfg.TriggeringActor == login
 }
@@ -50,7 +50,8 @@ func (s *actionSession) completion(ctx context.Context) error {
 		}
 		expected := s.adapter.expected(*execution)
 		expected.RunID, expected.RunAttempt = runID, int(attempt)
-		if !MatchWorkerRun(run, expected) || (execution.Run != nil && *execution.Run != (RunIdentity{RunID: runID, RunAttempt: int(attempt)})) {
+		retry := execution.Mode == "hosted" && execution.Run != nil && execution.Run.RunID == runID && int(attempt) > execution.Run.RunAttempt
+		if !MatchWorkerRun(run, expected) || (execution.Run != nil && !retry && *execution.Run != (RunIdentity{RunID: runID, RunAttempt: int(attempt)})) {
 			return fmt.Errorf("the selected run does not match the recorded execution")
 		}
 		if run.Status == "completed" {

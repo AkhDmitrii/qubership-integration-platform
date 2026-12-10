@@ -154,7 +154,7 @@ func Prepare(ctx context.Context, cfg Config) (*Driver, error) {
 		managedRecipes = nil
 		cfg.ProductCheckBinary = ""
 		if cfg.ReviewProfile == nil {
-			cfg.ReviewProfile = &experimentruntime.Profile{Runtime: "codex", Model: "gpt-6.1-terra", Effort: "medium"}
+			cfg.ReviewProfile = &experimentruntime.Profile{Runtime: "codex", Model: "gpt-6-luna", Effort: "xhigh"}
 		}
 	}
 	if err := validateReviewParallelism(cfg); err != nil {
@@ -224,7 +224,8 @@ func Prepare(ctx context.Context, cfg Config) (*Driver, error) {
 		}
 	}
 	for key := range cfg.Environment {
-		if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "OPENCODE_") || strings.HasPrefix(key, "XDG_") || key == "GITHUB_TOKEN" || key == "GH_TOKEN" || (cfg.Hosted && key == "OPENROUTER_API_KEY") {
+		if key == "HOME" || key == "CODEX_HOME" || strings.HasPrefix(key, "OPENCODE_") || strings.HasPrefix(key, "XDG_") ||
+			key == "GITHUB_TOKEN" || key == "GH_TOKEN" || key == "GH_ACCESS_TOKEN" || key == "AGENT_PROJECT_TOKEN" || (cfg.Hosted && key == "OPENROUTER_API_KEY") {
 			return nil, fmt.Errorf("environment key %s is controlled by the worker", key)
 		}
 	}

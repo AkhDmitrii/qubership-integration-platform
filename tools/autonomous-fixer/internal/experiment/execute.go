@@ -219,7 +219,7 @@ func Execute(ctx context.Context, root, id, role string, tools ToolPaths, readin
 func copyChatGPTLogin(source, dest string) (func(), error) {
 	noop := func() {}
 	if source == "" {
-		return noop, fmt.Errorf("Codex requires an explicit ChatGPT login file; API keys are not accepted by this pilot")
+		return noop, fmt.Errorf("Codex requires an explicit ChatGPT login file; local experiments require subscription authentication")
 	}
 	b, e := os.ReadFile(source)
 	if e != nil {

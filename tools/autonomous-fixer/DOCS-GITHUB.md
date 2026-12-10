@@ -5,7 +5,7 @@
 Select **Run workflow**, enter the issue number, and choose an operation.
 
 - Choose `prepare` to freeze the issue, source revision, and change packet for local model work. This operation reads GitHub only.
-- Choose `run` to prepare the packet, run the documentation work, and validate a completed result. The publisher restores the exact candidate from the work artifact and checks it against the original preparation. With `apply` selected, it opens a draft documentation PR or records a no-change decision and completes the issue. If the work needs a decision, read the question in the run summary. Blocked verification fails the work job.
+- Choose `run` to prepare the packet, run the documentation work, and validate a completed result. The publisher restores the exact candidate from the work artifact and checks it against the original preparation. With `apply` selected, it opens a documentation PR ready for review or records a no-change decision and completes the issue. If the work needs a decision, read the question in the run summary. Blocked verification fails the work job.
 - Choose `reconcile` to inspect or recover a documentation publication. Reconciliation recovers the original plan from the publisher's GitHub state and validates the PR against it. Select `apply` to complete an eligible issue and move the project item to **Done**.
 
 `apply` defaults to `false`. A new `run` dispatch starts a new plan and model run. To apply the exact result of a dry run, use the downloaded artifacts with the local publication command below.
@@ -18,9 +18,10 @@ Configure these settings in the repository's Actions variables and secrets.
 
 | Repository variable | Value |
 | --- | --- |
+| `AGENT_DOCS_REVIEWER` | Optional GitHub login to request a review from when the agent opens a documentation PR. The reviewer must have access to the repository. |
 | `AGENT_DOCS_ENABLED` | Set to `true` to enable the workflow. |
 | `AGENT_DOCS_PROJECT_NUMBER` | The number of the project linked to the issue. Defaults to `12`. |
-| `AGENT_DOCS_PUBLISHER_LOGIN` | The account or App bot that publishes state comments and documentation PRs. The PR gate checks this login. |
+| `AGENT_DOCS_PUBLISHER_LOGIN` | Publisher login for the single-PAT and GitHub App configurations. |
 | `AGENT_ALLOWED_ACTORS` | Comma-separated GitHub logins allowed to run the workflow and publish. |
 | `AGENT_DOCS_MODEL` | OpenRouter model for the documentation author. Defaults to `openrouter/openai/gpt-6-luna`. |
 | `AGENT_DOCS_EFFORT` | Reasoning effort for the documentation author. Defaults to `medium`. |
@@ -29,6 +30,16 @@ Set the `OPENROUTER_API_KEY` secret for `run`. Jev classifies the prepared packe
 
 Choose one GitHub credential mode.
 
+- **QIP organization account and project PAT.** Set `AGENT_USE_ORG_BOT=true` and
+  `AGENT_ORG_BOT_LOGIN` to the GitHub login that owns `GH_ACCESS_TOKEN` (in QIP, `NetcrackerCLPLCI`).
+  The fixer uses the organization secret `GH_ACCESS_TOKEN` to read repository variables, publish PRs and comments, and close issues.
+  It uses `AGENT_DOCS_GITHUB_TOKEN` to find project items, read their status, and move them to
+  **Done**. The project token needs access to the board and its linked issues. A classic PAT
+  needs the `project` scope and its owner needs write access to the board. The same organization
+  account can own both tokens.
+  Before changing the publisher login, finish active documentation runs, reconcile interrupted
+  publications, and merge or close outstanding documentation PRs under the previous identity.
+  Follow the same procedure when switching back. Completed issues keep their original comments.
 - **GitHub App.** Set variable `AGENT_DOCS_APP_ID` to the App ID and secret `AGENT_DOCS_APP_PRIVATE_KEY` to its private key. Install the App in the organization that owns the repository and project. Grant repository Contents, Issues, and Pull requests read and write, repository Variables read, and organization Projects read and write. Preparation and dry-run publication request a read-only token. Applied publication and reconciliation request write access. The App login must match `AGENT_DOCS_PUBLISHER_LOGIN`. If token creation fails, the job stops.
 - **Personal access token.** Leave `AGENT_DOCS_APP_ID` unset. Set secret `AGENT_DOCS_GITHUB_TOKEN` to a dedicated token with access to repository variables and the write permissions needed to create branches and pull requests, post comments, close issues, and update the project. Its account must match `AGENT_DOCS_PUBLISHER_LOGIN`. If you also set `AGENT_DOCS_READ_TOKEN`, preparation and dry-run publication use that token for reads.
 
@@ -41,12 +52,24 @@ Run **QIP documentation queue** from the default branch to preview the configure
 | Repository variable | Value |
 | --- | --- |
 | `AGENT_DOCS_SCHEDULE_ENABLED` | Set to `true` to run discovery every day at 03:17 UTC. |
-| `AGENT_DOCS_SCHEDULE_APPLY` | Set to `true` after checking a live preview. Scheduled runs then process eligible issues. Manual queue runs also require **Apply**. |
+| `AGENT_DOCS_SCHEDULE_APPLY` | Set to `true` after checking a live preview. Scheduled runs process eligible issues when both schedule variables are `true`. |
 | `AGENT_DOCS_SCHEDULE_BATCH_SIZE` | Maximum issues to process in one run, from 1 to 10. Defaults to 2. The preview still lists every eligible issue. |
+
+To process the queue manually, set both `AGENT_DOCS_SCHEDULE_ENABLED` and `AGENT_DOCS_SCHEDULE_APPLY` to
+`true`, then select **Apply** when you dispatch the workflow. You can preview the queue with either
+variable unset.
 
 The queue uses the same repository and project permissions as manual documentation work. The GitHub Actions actor and triggering actor must both be in `AGENT_ALLOWED_ACTORS`. For a cron run, GitHub chooses the actor associated with the schedule. Check that login in a scheduled preview before enabling application.
 
-The queue skips issues outside **In doc review**, issues without a merged implementing PR, and issues with active documentation runs. An open help-only PR that explicitly closes the issue also takes precedence. A past mention in a merged help PR leaves the issue eligible. The queue processes selected issues one at a time. A scheduled attempt claims the issue and its implementing changes after preparation. Manual and scheduled jobs share the same concurrency group for an issue. The progress comment links to the run. The publisher edits that comment when it has a decision. If work or publication stops, a final job updates the same comment with the reason and recovery instructions. If GitHub cancels that job too, the original run link remains available.
+The queue skips issues outside **In doc review**, issues without a merged implementing PR, and issues with
+active documentation runs. An open help-only PR that explicitly closes the issue also takes precedence. A past
+mention in a merged help PR leaves the issue eligible. The queue processes selected issues one at a time. A
+scheduled attempt claims the issue and its implementing changes after preparation. Manual and scheduled jobs
+share the same concurrency group for an issue.
+
+The progress comment links to the run. The publisher edits that comment when it has a decision. If work or
+publication stops, a final job updates the same comment with the reason and recovery instructions. If GitHub
+cancels that job too, the original run link remains available.
 
 If the claimed run stops before the documentation work step starts, a later queue run can try again. Once that step starts, the queue skips the same issue and implementing changes on later runs. Use the manual `run` operation to retry after inspecting the scheduled run. To return the queue to preview, unset `AGENT_DOCS_SCHEDULE_APPLY`.
 
@@ -73,18 +96,50 @@ Keep the workflow artifacts until publication finishes. For a transient publicat
 
 ## Local operation and feedback
 
-`docs-agent prepare` reads the issue, its project status and merged implementing PRs. A PR that closes the issue can qualify even when it changes only tests. Strong closing relationships select implementations; ambiguous production references remain explicit limitations. It accepts an already-closed issue in documentation review. For a squash or rebase merge, preparation verifies the landed changes against the original PR head and commit count. If verification fails, preparation stops before calling Jev. The finalized plan binds the source revision, initial issue state and exact evidence packet. A reopened issue invalidates a plan prepared while it was closed.
+`docs-agent prepare` reads the issue, its project status, and merged implementing PRs. A PR that closes
+the issue can qualify even when it changes only tests. Preparation uses strong closing relationships to
+select implementations and records ambiguous production references as limitations. The command accepts
+an already-closed issue in documentation review. Preparation requires the original PR head SHA and a positive commit count
+for every merge. An ordinary merge identifies the head by its second parent. For squash, rebase, and nested
+merges, preparation checks the commit count against Git history and verifies the landed changes. If preparation cannot identify the implementing range, it stops before calling Jev.
+If the range is known but the enclosing merge rewrote or reverted a nested change, preparation saves the packet for assessment. The finalized plan binds the source revision, initial issue state, and exact evidence
+packet. A reopened issue invalidates a plan prepared while it was closed.
 
-`docs-agent work` uses the prepared packet. An incomplete packet routes directly to assessment and skips the billable Jev request. Completed output includes an immutable feedback record. A result that still needs an owner decision is preserved as an unresolved run and cannot publish completion.
+`docs-agent work` uses the prepared packet. If issue or patch evidence is missing, the workflow skips Jev and
+starts assessment. When only supplementary retrieval is incomplete, Jev can classify a verified diff of up to
+128 KiB (131072 bytes) with a usable current help page or excerpt. The request includes the retrieval
+limitations. A confident positive result can start a documentation draft. Automatic closure on this path
+requires every changed path to be one of the following: files under `.github/workflows/`,
+`.github/release-drafter-config.yml`, or `scripts/build-bom.sh`. Completed output includes an immutable feedback
+record. A result that still needs an owner decision is preserved as an unresolved run and cannot publish
+completion.
 
-To publish a downloaded result locally, check out the plan's base commit and run `docs-agent restore --prepared ... --run ... --source ... --workspace ...` to restore the candidate into a new worktree. Pass that worktree as `--source` to `docs-agent publish --prepared ... --run ... --source ... --actor ... --apply`. For a hosted artifact, `--run` points to its `work/` directory. Omit `--apply` to validate the local publication without writes. Local applied publication requires a token whose login matches the declared actor and configured publisher. The initiating workflow actor may differ from the App publisher identity.
+For a local publication with the organization account, load both credentials into your shell
+from your secret store. The CLI reads the repository token from `GITHUB_TOKEN` and the project
+PAT from `AGENT_PROJECT_TOKEN`. The following command previews a restored candidate. Set
+`PUBLISHER_LOGIN` to the repository's `AGENT_ORG_BOT_LOGIN` and use absolute artifact paths.
+
+```bash
+AGENT_USE_ORG_BOT=true GITHUB_TOKEN="$GH_ACCESS_TOKEN" AGENT_PROJECT_TOKEN="$AGENT_DOCS_GITHUB_TOKEN" \
+  docs-agent publish --prepared "$PREPARED" --run "$RUN" --source "$CANDIDATE" --actor "$PUBLISHER_LOGIN"
+```
+
+To publish a downloaded result locally, check out the plan's base commit and run
+`docs-agent restore --prepared ... --run ... --source ... --workspace ...` to restore the candidate into a
+new worktree. Pass that worktree as `--source` to
+`docs-agent publish --prepared ... --run ... --source ... --actor ... --apply`. For a hosted artifact,
+`--run` points to its `work/` directory. Omit `--apply` to validate the local publication without writes.
+For local `--apply`, the repository token's login must match both `--actor` and the configured
+publisher, and that login must be in `AGENT_ALLOWED_ACTORS`. In QIP, an allowed maintainer
+can run the documentation workflow in Actions with **Apply** selected. The workflow checks the
+maintainer's permission and publishes with the configured account.
 
 Human reviewers can append documentation-only corrections to the published branch. The gate and merge reconciliation check ancestry and the complete PR file list, including rename origins. The original candidate identity remains recorded, with the later merge head marked separately; added commits are an observation, not automatically a classifier error. A rewritten unrelated head or a product-code change needs separate validation.
 
-When a publisher-owned documentation PR merges into the default branch, **Reconcile merged documentation** checks the merge and the publisher's canonical issue comment before completing the issue. A reviewer with merge permission can finish an authorized publication. The actor allowlist still governs manual operations. The merge workflow uses default-branch code and no model credentials.
+When a publisher-owned documentation PR merges into the default branch, **QIP documentation queue** checks the merge and the publisher's canonical issue comment before completing the issue. A reviewer with merge permission can finish an authorized publication. The actor allowlist still governs manual operations. The merge jobs use default-branch code and no model credentials.
 
-The workflow updates the issue and its project item once. If a merge check fails, inspect the workflow log and use the manual `reconcile` operation after resolving the failure.
+The workflow updates the issue and its project item once. If a merge check fails, inspect the `route` and `reconcile` job logs. After resolving the failure, use the manual `reconcile` operation in **QIP documentation agent**.
 
 `docs-feedback import --run <completed-directory> --output <new-record.json>` validates a completed archive. `docs-feedback adjudicate` adds an explicit later judgment with actor, basis and evidence. `summary` separates independent observations of one dataset case from corrections to the same observation. Human and model judgments remain separate. Records use the current `docs-feedback-v2` schema and never overwrite earlier exports. Standalone downloaded archives can be validated after controlled path relocation; relocated resume chains need their original evidence layout.
 
-The pilot records proposed/observed results and reports. It does not infer that a merged PR is flawless or that any reviewer edit proves the classifier was wrong. No S3 service or database is required.
+The workflow keeps proposed results and GitHub observations in Actions artifacts. Use audit judgments from `docs-feedback` to assess individual classifier decisions.

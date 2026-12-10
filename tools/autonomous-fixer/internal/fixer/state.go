@@ -4,11 +4,18 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
 func nonempty(s string) bool { return strings.TrimSpace(s) != "" }
+
+func validStateTime(value string) bool {
+	_, err := time.Parse(time.RFC3339Nano, value)
+	return err == nil
+}
+
 func (c Contract) validRequirements() bool {
 	if c.RequirementsSHA256 == "" {
 		return nonempty(c.Requirements)
@@ -24,10 +31,18 @@ func (c Contract) matchesRequirements(requirements string) bool {
 	return c.RequirementsSHA256 == requirementsSHA256(requirements)
 }
 
+func errIssueCommentsTooLarge() error {
+	return fmt.Errorf("authorized issue comments exceed the %d KiB task state limit. Move longer requirements into the issue description, shorten the comments, and start again", maxIssueCommentBytes/1024)
+}
+
 func NewState(seed Seed, actor string) (*State, error) {
+	if !issueCommentsFit(seed.issueComments) {
+		return nil, errIssueCommentsTooLarge()
+	}
 	contract := Contract{
 		Version: 1, BaseSHA: seed.BaseSHA, TrustedSHA: seed.TrustedSHA,
 		ScopePaths: append([]string{}, seed.ScopePaths...), Criteria: []string{},
+		IssueComments: seed.issueComments,
 	}
 	if nonempty(seed.Requirements) {
 		contract.RequirementsSHA256 = requirementsSHA256(seed.Requirements)
@@ -56,8 +71,14 @@ func ValidateState(s *State) error {
 	if c.Version <= 0 || !shaPattern.MatchString(c.BaseSHA) || !shaPattern.MatchString(c.TrustedSHA) || !c.validRequirements() || len(c.ScopePaths) == 0 {
 		return bad("contract")
 	}
+	if !issueCommentsFit(c.IssueComments) {
+		return bad("contract.issueComments")
+	}
 	if s.ControllerSHA != "" && !shaPattern.MatchString(s.ControllerSHA) {
 		return bad("controllerSha")
+	}
+	if s.RetryAvailableAt != "" && !validStateTime(s.RetryAvailableAt) {
+		return bad("retryAvailableAt")
 	}
 	for _, p := range c.ScopePaths {
 		if !canonicalPath(strings.TrimSuffix(p, "/")) {
@@ -113,6 +134,9 @@ func ValidateState(s *State) error {
 		if !unique(d.ID) || d.Version <= 0 || d.ContractVersion <= 0 || d.ContractVersion > c.Version || !contains(StopReasons, d.Reason) || !contains([]string{"decision", "authorization", "no-change"}, d.Kind) || !contains([]string{"open", "answered", "superseded"}, d.Status) || !nonempty(d.Question) || !nonempty(d.ResumeCondition) {
 			return bad("decision")
 		}
+		if d.OpenedAt != "" && !validStateTime(d.OpenedAt) {
+			return bad("decision.openedAt")
+		}
 		if d.Status == "answered" && (d.Answer == nil || !validLogin(d.Answer.Actor) || !nonempty(d.Answer.Text) || !nonempty(d.Answer.Source)) {
 			return bad("decision.answer")
 		}
@@ -122,9 +146,9 @@ func ValidateState(s *State) error {
 		if d.Kind == "no-change" && (!contains([]string{"already-fixed", "expected-behavior", "duplicate", "unreachable"}, d.Basis) || !nonempty(d.EvidenceRef)) {
 			return bad("decision.evidence")
 		}
-		if report := d.PilotResult; report != nil {
-			if !validPilotIssueResult(report) || d.Kind != "decision" || !contains([]string{"decision-required", "verification-blocked"}, d.Reason) || reportedRuns[report.Run] {
-				return bad("decision.pilotResult")
+		if report := d.HostedResult; report != nil {
+			if !validHostedIssueResult(report) || d.Kind != "decision" || !supportsHostedIssueResult(d.Reason) || reportedRuns[report.Run] {
+				return bad("decision.hostedResult")
 			}
 			reportedRuns[report.Run] = true
 		}
@@ -141,7 +165,7 @@ func ValidateState(s *State) error {
 	reportDecisions := map[string]bool{}
 	for _, e := range s.Effects {
 		x, ok := executions[e.ExecutionID]
-		if !unique(e.ID) || !ok || e.Generation <= 0 || e.Generation > s.Generation || !contains([]string{"dispatch", "cancel", "publish", "report-pilot"}, e.Kind) || !contains([]string{"pending", "confirmed", "superseded"}, e.Status) {
+		if !unique(e.ID) || !ok || e.Generation <= 0 || e.Generation > s.Generation || !contains([]string{"dispatch", "cancel", "publish", "report-hosted"}, e.Kind) || !contains([]string{"pending", "confirmed", "superseded"}, e.Status) {
 			return bad("effect")
 		}
 		if e.Status == "pending" && !continuesAfterGeneration(e.Kind) && e.Generation != s.Generation {
@@ -161,16 +185,16 @@ func ValidateState(s *State) error {
 		if e.Kind == "publish" && (s.Candidate == nil || e.Payload.CandidateSHA != s.Candidate.CandidateSHA) && e.Status == "pending" {
 			return bad("effect.candidate")
 		}
-		if e.Kind == "report-pilot" {
+		if e.Kind == "report-hosted" {
 			d := decisions[e.Payload.DecisionID]
-			if d.PilotResult == nil || reportDecisions[d.ID] || e.Status == "superseded" || x.Mode != "pilot" || x.Run == nil || *x.Run != d.PilotResult.Run || x.ContractVersion != d.ContractVersion || x.Generation != e.Generation || (e.Result != nil && e.Result.CommentID <= 0) {
-				return bad("effect.pilotReport")
+			if d.HostedResult == nil || reportDecisions[d.ID] || e.Status == "superseded" || x.Mode != "hosted" || x.Run == nil || *x.Run != d.HostedResult.Run || x.ContractVersion != d.ContractVersion || x.Generation != e.Generation || (e.Result != nil && e.Result.CommentID <= 0) {
+				return bad("effect.hostedReport")
 			}
 			reportDecisions[d.ID] = true
 		}
 	}
 	if len(reportDecisions) != len(reportedRuns) {
-		return bad("effect.pilotReport")
+		return bad("effect.hostedReport")
 	}
 	ids = map[string]bool{}
 	for _, r := range s.Receipts {
@@ -178,16 +202,26 @@ func ValidateState(s *State) error {
 			return bad("receipts")
 		}
 	}
-	if s.PilotCandidate != nil && validatePilotCandidate(s, *s.PilotCandidate) != nil {
-		return bad("pilotCandidate")
+	commandReceipts := map[string]bool{}
+	for _, execution := range s.Executions {
+		if c := execution.Command; c != nil {
+			key := EventKey(c.event())
+			if (c.Type != "fix" && c.Type != "retry") || !validLogin(c.Actor) || !ids[key] || commandReceipts[key] {
+				return bad("execution.command")
+			}
+			commandReceipts[key] = true
+		}
 	}
-	if s.Phase == "awaiting-publication" && (s.PilotCandidate == nil || s.Desired != "running") {
-		return bad("pilotCandidate.phase")
+	if s.HostedCandidate != nil && validateHostedCandidate(s, *s.HostedCandidate) != nil {
+		return bad("hostedCandidate")
 	}
-	if p := s.PilotPublication; p != nil {
+	if s.Phase == "awaiting-publication" && (s.HostedCandidate == nil || s.Desired != "running") {
+		return bad("hostedCandidate.phase")
+	}
+	if p := s.HostedPublication; p != nil {
 		if p.Number <= 0 || !commitPattern.MatchString(p.SHA) || !strings.HasPrefix(p.Branch, fmt.Sprintf("agent/fix/%d/", s.IssueNumber)) ||
 			((p.BaseRef != "" || p.BaseSHA != "") && (!nonempty(p.BaseRef) || !commitPattern.MatchString(p.BaseSHA))) {
-			return bad("pilotPublication")
+			return bad("hostedPublication")
 		}
 	}
 	return nil

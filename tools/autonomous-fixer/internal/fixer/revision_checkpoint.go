@@ -3,7 +3,7 @@ package fixer
 import "fmt"
 
 func RevisionEligible(state *State, issue Issue) bool {
-	return state != nil && state.PilotPublication != nil && state.PilotCandidate != nil &&
+	return state != nil && state.HostedPublication != nil && state.HostedCandidate != nil &&
 		state.Desired == "running" && state.Phase == "waiting-ci" && issue.Number == state.IssueNumber &&
 		issue.State == "open" && issue.ReadyForAgent() && state.Contract.matchesRequirements(issue.Requirements())
 }
@@ -19,10 +19,10 @@ func RevisionCheckpoint(state *State, issue Issue, head string, run RunIdentity,
 	contract.BaseSHA = head
 	attempt := fmt.Sprintf("revision-%d", command)
 	return Checkpoint{
-		SchemaVersion: SchemaVersion, Mode: "pilot", Repository: state.Repository,
+		SchemaVersion: SchemaVersion, Mode: "hosted", Repository: state.Repository,
 		TaskID: fmt.Sprintf("%s-revise-%d", state.TaskID, command), IssueNumber: state.IssueNumber,
 		AttemptID: attempt, ExecutionID: attempt, Generation: state.Generation, ContractVersion: contract.Version,
-		Run: run, TrustedSHA: state.Contract.TrustedSHA, Contract: contract, Answers: pilotAnswers(state),
+		Run: run, TrustedSHA: state.Contract.TrustedSHA, Contract: contract, Answers: hostedAnswers(state),
 		RevisionSHA256: assignmentSHA,
 	}, nil
 }

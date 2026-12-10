@@ -23,23 +23,23 @@ var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var digestSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var publishedMarker = regexp.MustCompile(`^` + regexp.QuoteMeta(resultMarker) + `([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*):[1-9][0-9]*:1:([0-9a-f]{40}):published:([0-9a-f]{40}) -->$`)
 
-func botOwned(comment fixer.Comment, bot fixer.GitHubUser) bool {
-	return comment.ID > 0 && comment.User == bot && bot.ID > 0 && bot.Login == "github-actions[bot]" && bot.Type == "Bot"
+func trustedComment(comment fixer.Comment, authors fixer.EngineeringAuthors) bool {
+	return comment.ID > 0 && authors.Contains(comment.User)
 }
 
-func PublishedCommits(comments []fixer.Comment, bot fixer.GitHubUser, repoID, pullNumber int64) map[string]int64 {
-	return publishedComments(comments, bot, repoID, pullNumber, false)
+func PublishedCommits(comments []fixer.Comment, authors fixer.EngineeringAuthors, repoID, pullNumber int64) map[string]int64 {
+	return publishedComments(comments, authors, repoID, pullNumber, false)
 }
 
-func PublishedRevisions(comments []fixer.Comment, bot fixer.GitHubUser, repoID, pullNumber int64) map[string]int64 {
-	return publishedComments(comments, bot, repoID, pullNumber, true)
+func PublishedRevisions(comments []fixer.Comment, authors fixer.EngineeringAuthors, repoID, pullNumber int64) map[string]int64 {
+	return publishedComments(comments, authors, repoID, pullNumber, true)
 }
 
-func publishedComments(comments []fixer.Comment, bot fixer.GitHubUser, repoID, pullNumber int64, requestID bool) map[string]int64 {
+func publishedComments(comments []fixer.Comment, authors fixer.EngineeringAuthors, repoID, pullNumber int64, requestID bool) map[string]int64 {
 	published := map[string]int64{}
 	repository, pull := strconv.FormatInt(repoID, 10), strconv.FormatInt(pullNumber, 10)
 	for _, comment := range comments {
-		if !botOwned(comment, bot) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
+		if !trustedComment(comment, authors) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
 			continue
 		}
 		for line := range strings.SplitSeq(comment.Body, "\n") {
@@ -66,7 +66,7 @@ type receipt struct {
 	CheckpointSHA string `json:"checkpointSha256"`
 }
 
-func (c *Controller) botComments(ctx context.Context) ([]fixer.Comment, error) {
+func (c *Controller) trustedComments(ctx context.Context) ([]fixer.Comment, error) {
 	raw, err := c.cfg.Client.List(ctx, fmt.Sprintf("/issues/%d/comments", c.pullNumber), "")
 	if err != nil {
 		return nil, err
@@ -77,7 +77,7 @@ func (c *Controller) botComments(ctx context.Context) ([]fixer.Comment, error) {
 		if err := json.Unmarshal(item, &comment); err != nil {
 			return nil, err
 		}
-		if botOwned(comment, c.bot) {
+		if trustedComment(comment, c.authors) {
 			comments = append(comments, comment)
 		}
 	}
@@ -85,17 +85,17 @@ func (c *Controller) botComments(ctx context.Context) ([]fixer.Comment, error) {
 }
 
 func (c *Controller) receipts(ctx context.Context) (map[int64]Assignment, error) {
-	comments, err := c.botComments(ctx)
+	comments, err := c.trustedComments(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return Assignments(comments, c.bot, c.repo.ID, c.pullNumber)
+	return Assignments(comments, c.authors, c.repo.ID, c.pullNumber)
 }
 
-func Assignments(comments []fixer.Comment, bot fixer.GitHubUser, repoID, pullNumber int64) (map[int64]Assignment, error) {
+func Assignments(comments []fixer.Comment, authors fixer.EngineeringAuthors, repoID, pullNumber int64) (map[int64]Assignment, error) {
 	receipts := map[int64]Assignment{}
 	for _, comment := range comments {
-		if !botOwned(comment, bot) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
+		if !trustedComment(comment, authors) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
 			continue
 		}
 		for line := range strings.SplitSeq(comment.Body, "\n") {
@@ -116,7 +116,7 @@ func Assignments(comments []fixer.Comment, bot fixer.GitHubUser, repoID, pullNum
 			if !digestSHA.MatchString(a.checkpointSHA) || a.RepositoryID != repoID || a.PullNumber != pullNumber || a.PullID <= 0 ||
 				a.CommentID <= 0 || a.Issue <= 0 || !commitSHA.MatchString(a.Head) || !commitSHA.MatchString(a.WorkflowSHA) ||
 				a.Run.RunID <= 0 || a.Run.RunAttempt != 1 || a.OriginRun.RunID <= 0 || a.OriginRun.RunAttempt <= 0 ||
-				(a.Automatic && (a.Actor != bot || len(a.ReviewIDs)+len(a.FailureKeys) == 0)) {
+				(a.Automatic && (!authors.Contains(a.Actor) || len(a.ReviewIDs)+len(a.FailureKeys) == 0)) {
 				return nil, fmt.Errorf("the revision receipt does not match this pull request")
 			}
 			if _, ok := receipts[a.CommentID]; ok {
@@ -145,12 +145,12 @@ func (a Assignment) ConsumedReviews() []int64 {
 
 func (c *Controller) post(ctx context.Context, body string) error {
 	var result fixer.Comment
-	path := fmt.Sprintf("/issues/%d/comments", c.pullNumber)
-	postErr := c.cfg.Client.Request(ctx, "POST", path, map[string]string{"body": body}, &result)
-	if postErr == nil && result.ID > 0 && result.User == c.bot && result.Body == body {
+	writer := c.authors.Writer()
+	postErr := c.cfg.Client.CreateIssueComment(ctx, c.pullNumber, writer, body, &result)
+	if postErr == nil && result.ID > 0 && result.User == writer && result.Body == body {
 		return nil
 	}
-	comments, err := c.botComments(ctx)
+	comments, err := c.trustedComments(ctx)
 	for _, comment := range comments {
 		if comment.Body == body {
 			return nil
@@ -180,19 +180,48 @@ func (c *Controller) postReceipt(ctx context.Context, a Assignment) error {
 }
 
 type Result struct {
-	Status    string
-	Commit    string
-	Signature *agentsignature.Signature
+	PreparationFailed, CacheMissing, CacheWarmFailed bool
+	Status                                           string
+	Commit                                           string
+	Signature                                        *agentsignature.Signature
+}
+
+func rejectionStatus(err error) string {
+	switch {
+	case errors.Is(err, ErrClosed):
+		return "closed"
+	case errors.Is(err, ErrStale):
+		return "stale"
+	case errors.Is(err, ErrUnauthorized):
+		return "withdrawn"
+	default:
+		return ""
+	}
+}
+
+// ReportOutcome records the result of a revision or a confirmed rejection. It returns unconfirmed errors to the caller.
+func (c *Controller) ReportOutcome(ctx context.Context, a Assignment, result Result, err error) error {
+	if err != nil {
+		result.Status = rejectionStatus(err)
+		if result.Status == "" {
+			return err
+		}
+	}
+	return c.Report(ctx, a, result)
 }
 
 func resultPrefix(a Assignment) string {
 	return fmt.Sprintf("%s%d:%d:%d:%d:%d:%s:", resultMarker, a.RepositoryID, a.PullNumber, a.CommentID, a.Run.RunID, a.Run.RunAttempt, a.Head)
 }
 
-func RevisionResultRecorded(comments []fixer.Comment, bot fixer.GitHubUser, a Assignment) bool {
+func RevisionResultRecorded(comments []fixer.Comment, authors fixer.EngineeringAuthors, a Assignment) bool {
+	return RevisionResultStatus(comments, authors, a) != ""
+}
+
+func RevisionResultStatus(comments []fixer.Comment, authors fixer.EngineeringAuthors, a Assignment) string {
 	prefix := resultPrefix(a)
 	for _, comment := range comments {
-		if !botOwned(comment, bot) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
+		if !trustedComment(comment, authors) || strings.HasPrefix(comment.Body, autorequest.Prefix) {
 			continue
 		}
 		for line := range strings.SplitSeq(comment.Body, "\n") {
@@ -205,24 +234,44 @@ func RevisionResultRecorded(comments []fixer.Comment, bot fixer.GitHubUser, a As
 			switch status {
 			case "published":
 				if commitSHA.MatchString(commit) && commit != a.Head {
-					return true
+					return status
 				}
 			case "stale", "closed", "withdrawn", "needs-human", "blocked", "failed":
 				if commit == "-" {
-					return true
+					return status
 				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func (c *Controller) HasResult(ctx context.Context, a Assignment) (bool, error) {
-	comments, err := c.botComments(ctx)
+	comments, err := c.trustedComments(ctx)
 	if err != nil {
 		return false, err
 	}
-	return RevisionResultRecorded(comments, c.bot, a), nil
+	return RevisionResultRecorded(comments, c.authors, a), nil
+}
+
+// CompletedManualRevision reports whether this run has a terminal receipt for
+// a manual revision whose author still has permission to request changes.
+func (c *Controller) CompletedManualRevision(ctx context.Context) (bool, error) {
+	if c.automatic {
+		return false, ErrUnauthorized
+	}
+	actors, err := c.allowedActors(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := c.operatorCurrent(ctx, actors, c.cfg.Payload.Comment.User); err != nil {
+		return false, err
+	}
+	a, found, err := c.Assignment(ctx)
+	if err != nil || !found {
+		return false, err
+	}
+	return c.HasResult(ctx, a)
 }
 
 func (c *Controller) Report(ctx context.Context, a Assignment, result Result) error {
@@ -247,9 +296,17 @@ func (c *Controller) Report(ctx context.Context, a Assignment, result Result) er
 	case "needs-human":
 		outcome = "The author requested a maintainer decision. Read the report in the run evidence."
 	case "blocked":
-		outcome = "The author reported a blocker. Read the report in the run evidence."
+		outcome = "The revision is blocked. Read the report in the run evidence."
 	case "failed":
 		outcome = "The workflow ended before producing a sealed result. See the run for details."
+		if result.CacheWarmFailed {
+			outcome = "Maven cache recovery failed before the author started. Check the revision admission job for the cache workflow run."
+		} else if result.PreparationFailed {
+			outcome = "Revision environment preparation failed before the author started. Inspect the preparation step in the linked run."
+			if result.CacheMissing {
+				outcome += " No revision Maven cache was restored. For a missing private dependency, run `prewarm-revision-cache` in **QIP agent control** on the default branch, then submit a new `/agent revise` command."
+			}
+		}
 	default:
 		return fmt.Errorf("unknown revision result")
 	}

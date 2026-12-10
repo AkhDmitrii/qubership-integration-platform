@@ -11,8 +11,9 @@ import (
 )
 
 type pullRequest struct {
-	ChangedFiles int `json:"changed_files"`
-	User         struct {
+	RequestedReviewers []fixer.GitHubUser `json:"requested_reviewers"`
+	ChangedFiles       int                `json:"changed_files"`
+	User               struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	Number  int    `json:"number"`
@@ -136,8 +137,7 @@ func (p *publisher) complete(ctx context.Context, mergeSHA string) error {
 				return errors.Join(e, p.saveState(ctx, state))
 			}
 		}
-		query := `mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}`
-		requestErr := p.client.GraphQL(ctx, query, map[string]any{"project": p.plan.Project.ID, "item": p.plan.Project.ItemID, "field": p.plan.Project.StatusFieldID, "option": p.plan.Project.DoneOptionID}, nil)
+		requestErr := p.client.updateProjectStatus(ctx, p.plan.Project.ID, p.plan.Project.ItemID, p.plan.Project.StatusFieldID, p.plan.Project.DoneOptionID)
 		current, e = p.revalidate(ctx, mergeSHA)
 		if current.ProjectStatus != p.plan.Project.DoneOptionID && fixer.GitHubWriteRejected(requestErr) {
 			state.ProjectDoneAttempted = false
@@ -257,6 +257,11 @@ func (p *publisher) reconcilePR(ctx context.Context, apply bool, merge *document
 			}
 			return p.state, e
 		}
+		if apply && p.state.Status == "publishing" {
+			if err := p.recordDocumentationPR(ctx, pr); err != nil {
+				return p.state, err
+			}
+		}
 		if p.state.UpdatedAfterPublication != adjusted {
 			state := p.state
 			state.UpdatedAfterPublication = adjusted
@@ -325,13 +330,12 @@ func (p *publisher) recoverInterruptedPR(ctx context.Context, apply bool) (Publi
 	if err = verifyDocumentationHead(ctx, p.client, pr, p.state.CommitSHA); err != nil {
 		return p.state, err
 	}
-	state := awaitingMerge(p.state, pr)
 	if apply {
-		if err = p.saveState(ctx, state); err != nil {
+		if err = p.recordDocumentationPR(ctx, pr); err != nil {
 			return p.state, err
 		}
 	} else {
-		p.state = state
+		p.state = awaitingMerge(p.state, pr)
 	}
 	return p.reconcilePR(ctx, apply, nil)
 }
@@ -358,20 +362,11 @@ func RecoverPlan(ctx context.Context, c *Client, issue int) (Plan, error) {
 		if comment.User.ID != author.ID || !strings.HasPrefix(comment.Body, "<!-- qip-docs:") {
 			continue
 		}
-		state, err := decodePublicationState(comment.Body)
+		state, err := readPublicationRecord(comment.Body, c.Repository, issue)
 		if err != nil {
 			return Plan{}, err
 		}
-		if state.Plan == nil {
-			return Plan{}, fmt.Errorf("owned documentation state has no recoverable plan")
-		}
 		plan := *state.Plan
-		if err = validatePublicationPlan(plan); err != nil {
-			return Plan{}, err
-		}
-		if plan.Repository != c.Repository || plan.IssueNumber != issue || state.PlanID != plan.ID || !strings.HasPrefix(comment.Body, marker(plan)+"\n") {
-			return Plan{}, fmt.Errorf("owned documentation state has another identity")
-		}
 		if !state.terminal() {
 			active = append(active, plan)
 		}

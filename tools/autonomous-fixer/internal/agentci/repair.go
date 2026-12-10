@@ -159,7 +159,22 @@ func (plan RepairPlan) MatchesFailure(current, prior autorequest.Failure) bool {
 		return true
 	}
 	job, found := plan.jobs[current.Key]
-	return found && slices.Contains(strings.Split(prior.Excerpt, "\n"), current.Excerpt) && legacyFailureKey(job, prior.Excerpt) == prior.Key
+	if !found {
+		return false
+	}
+	if suite := jestSuiteForCase(current.Excerpt); suite != "" && failureKey(job, suite) == prior.Key {
+		return true
+	}
+	for excerpt := range strings.SplitSeq(prior.Excerpt, "\n") {
+		if matchesDiagnostic(current.Excerpt, excerpt) {
+			return legacyFailureKey(job, prior.Excerpt) == prior.Key
+		}
+	}
+	return false
+}
+
+func matchesDiagnostic(current, prior string) bool {
+	return current == prior || prior != "" && jestSuiteForCase(current) == prior
 }
 
 func (plan RepairPlan) ResolveFailure(requested autorequest.Failure) (autorequest.Failure, bool) {
@@ -169,7 +184,7 @@ func (plan RepairPlan) ResolveFailure(requested autorequest.Failure) (autoreques
 	var resolved autorequest.Failure
 	for excerpt := range strings.SplitSeq(requested.Excerpt, "\n") {
 		i := slices.IndexFunc(plan.Failures, func(current autorequest.Failure) bool {
-			return current.Excerpt == excerpt && plan.MatchesFailure(current, requested)
+			return matchesDiagnostic(current.Excerpt, excerpt) && plan.MatchesFailure(current, requested)
 		})
 		if i < 0 {
 			return autorequest.Failure{}, false

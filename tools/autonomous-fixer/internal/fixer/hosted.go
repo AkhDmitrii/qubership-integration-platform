@@ -13,10 +13,10 @@ import (
 	"github.com/Netcracker/qubership-integration-platform/tools/autonomous-fixer/internal/agentsignature"
 )
 
-const MaxPilotCandidateBytes = 24 * 1024 * 1024
-const maxPilotReportBytes = 4 * 1024 * 1024
+const MaxHostedCandidateBytes = 24 * 1024 * 1024
+const maxHostedReportBytes = 4 * 1024 * 1024
 
-type PilotResult struct {
+type HostedResult struct {
 	Checkpoint      Checkpoint                `json:"checkpoint"`
 	CandidateSHA256 string                    `json:"candidateSha256,omitempty"`
 	ReportSHA256    string                    `json:"reportSha256"`
@@ -25,7 +25,7 @@ type PilotResult struct {
 	Summary         string                    `json:"-"`
 }
 
-type PilotAnswer struct {
+type HostedAnswer struct {
 	QuestionID      string `json:"questionId"`
 	QuestionVersion int    `json:"questionVersion"`
 	ContractVersion int    `json:"contractVersion"`
@@ -35,18 +35,18 @@ type PilotAnswer struct {
 	Source          string `json:"source"`
 }
 
-func pilotAnswers(state *State) []PilotAnswer {
-	var answers []PilotAnswer
+func hostedAnswers(state *State) []HostedAnswer {
+	var answers []HostedAnswer
 	for _, decision := range state.Decisions {
 		if decision.ContractVersion == state.Contract.Version && decision.Kind == "decision" && decision.Answer != nil && decision.Status == "answered" {
-			answers = append(answers, PilotAnswer{QuestionID: decision.ID, QuestionVersion: decision.Version, ContractVersion: decision.ContractVersion,
+			answers = append(answers, HostedAnswer{QuestionID: decision.ID, QuestionVersion: decision.Version, ContractVersion: decision.ContractVersion,
 				Question: decision.Question, Answer: decision.Answer.Text, Actor: decision.Answer.Actor, Source: decision.Answer.Source})
 		}
 	}
 	return answers
 }
 
-type PilotCandidate struct {
+type HostedCandidate struct {
 	ExecutionID     string                    `json:"executionId"`
 	Generation      int                       `json:"generation"`
 	ContractVersion int                       `json:"contractVersion"`
@@ -57,14 +57,14 @@ type PilotCandidate struct {
 	Signature       *agentsignature.Signature `json:"signature,omitempty"`
 }
 
-type PilotIssueResult struct {
+type HostedIssueResult struct {
 	Run          RunIdentity              `json:"run"`
 	ArtifactID   int64                    `json:"artifactId"`
 	ReportSHA256 string                   `json:"reportSha256"`
 	Signature    agentsignature.Signature `json:"signature"`
 }
 
-type PilotPublication struct {
+type HostedPublication struct {
 	Number  int64  `json:"number"`
 	SHA     string `json:"sha"`
 	Branch  string `json:"branch"`
@@ -73,7 +73,7 @@ type PilotPublication struct {
 	BaseSHA string `json:"baseSha,omitempty"`
 }
 
-func validExecutionMode(mode string) bool { return mode == "" || mode == "fake" || mode == "pilot" }
+func validExecutionMode(mode string) bool { return mode == "" || mode == "fake" || mode == "hosted" }
 
 func executionMode(mode string) string {
 	if mode == "" {
@@ -82,40 +82,44 @@ func executionMode(mode string) string {
 	return mode
 }
 
-func pilotArtifactName(run RunIdentity) string {
-	return fmt.Sprintf("agent-pilot-%d-%d", run.RunID, run.RunAttempt)
+func hostedArtifactName(run RunIdentity) string {
+	return fmt.Sprintf("agent-hosted-%d-%d", run.RunID, run.RunAttempt)
 }
 
-func pilotBranch(issue int64, run RunIdentity) string {
+func hostedBranch(issue int64, run RunIdentity) string {
 	return fmt.Sprintf("agent/fix/%d/%d-%d", issue, run.RunID, run.RunAttempt)
 }
 
-func validatePilotCandidate(state *State, candidate PilotCandidate) error {
+func validateHostedCandidate(state *State, candidate HostedCandidate) error {
 	if candidate.ArtifactID <= 0 || !digestPattern.MatchString(candidate.CandidateSHA256) || !digestPattern.MatchString(candidate.ReportSHA256) || candidate.Generation != state.Generation || candidate.ContractVersion != state.Contract.Version {
-		return fmt.Errorf("pilot candidate does not match the active contract")
+		return fmt.Errorf("hosted candidate does not match the active contract")
 	}
 	if candidate.Signature != nil && (candidate.Signature.Validate() != nil || candidate.Signature.Line() == "") {
-		return fmt.Errorf("invalid pilot candidate signature")
+		return fmt.Errorf("invalid hosted candidate signature")
 	}
 	for _, execution := range state.Executions {
-		if execution.ID == candidate.ExecutionID && execution.Mode == "pilot" && execution.AttemptID == state.Attempt.ID && execution.Run != nil && *execution.Run == candidate.Run && execution.Generation == candidate.Generation && execution.ContractVersion == candidate.ContractVersion {
+		if execution.ID == candidate.ExecutionID && execution.Mode == "hosted" && execution.AttemptID == state.Attempt.ID && execution.Run != nil && *execution.Run == candidate.Run && execution.Generation == candidate.Generation && execution.ContractVersion == candidate.ContractVersion {
 			return nil
 		}
 	}
-	return fmt.Errorf("pilot candidate does not match an admitted execution")
+	return fmt.Errorf("hosted candidate does not match an admitted execution")
 }
 
-func validPilotIssueResult(result *PilotIssueResult) bool {
+func validHostedIssueResult(result *HostedIssueResult) bool {
 	return result != nil && result.Run.RunID > 0 && result.Run.RunAttempt > 0 && result.ArtifactID > 0 && digestPattern.MatchString(result.ReportSHA256) && result.Signature.Validate() == nil && result.Signature.Line() != ""
 }
 
-func ReadPilotFile(path string, limit int64) ([]byte, error) {
+func supportsHostedIssueResult(reason string) bool {
+	return contains([]string{"decision-required", "verification-blocked", "environment-blocked"}, reason)
+}
+
+func ReadHostedFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
-		return nil, fmt.Errorf("invalid pilot file %s", filepath.Base(path))
+		return nil, fmt.Errorf("invalid hosted file %s", filepath.Base(path))
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -127,21 +131,21 @@ func ReadPilotFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) != info.Size() {
-		return nil, fmt.Errorf("pilot file changed while reading %s", filepath.Base(path))
+		return nil, fmt.Errorf("hosted file changed while reading %s", filepath.Base(path))
 	}
 	return data, nil
 }
 
-type pilotAuthorReport struct {
+type hostedAuthorReport struct {
 	Workflow string `json:"workflow"`
 	Status   string `json:"status"`
 	Summary  string `json:"summary"`
 	Error    string `json:"error"`
 }
 
-func readPilotAuthorReport(path string) (pilotAuthorReport, string, error) {
-	var result pilotAuthorReport
-	report, err := ReadPilotFile(path, maxPilotReportBytes)
+func readHostedAuthorReport(path string) (hostedAuthorReport, string, error) {
+	var result hostedAuthorReport
+	report, err := ReadHostedFile(path, maxHostedReportBytes)
 	if err != nil {
 		return result, "", err
 	}
@@ -155,8 +159,8 @@ func readPilotAuthorReport(path string) (pilotAuthorReport, string, error) {
 	return result, hex.EncodeToString(hash[:]), nil
 }
 
-func ReadPilotAuthorSummary(path, expectedDigest string) (string, error) {
-	report, digest, err := readPilotAuthorReport(path)
+func ReadHostedAuthorSummary(path, expectedDigest string) (string, error) {
+	report, digest, err := readHostedAuthorReport(path)
 	if err != nil {
 		return "", err
 	}
@@ -166,19 +170,19 @@ func ReadPilotAuthorSummary(path, expectedDigest string) (string, error) {
 	return report.Summary, nil
 }
 
-func SealPilotResult(checkpoint Checkpoint, dir string) (PilotResult, error) {
-	sealed := PilotResult{Checkpoint: checkpoint}
-	if checkpoint.Mode != "pilot" || checkpoint.SchemaVersion != SchemaVersion || !commitPattern.MatchString(checkpoint.Contract.BaseSHA) {
-		return sealed, fmt.Errorf("a pilot checkpoint is required")
+func SealHostedResult(checkpoint Checkpoint, dir string) (HostedResult, error) {
+	sealed := HostedResult{Checkpoint: checkpoint}
+	if checkpoint.Mode != "hosted" || checkpoint.SchemaVersion != SchemaVersion || !commitPattern.MatchString(checkpoint.Contract.BaseSHA) {
+		return sealed, fmt.Errorf("a hosted checkpoint is required")
 	}
-	result, digest, err := readPilotAuthorReport(filepath.Join(dir, "report.json"))
+	result, digest, err := readHostedAuthorReport(filepath.Join(dir, "report.json"))
 	if err != nil {
 		return sealed, err
 	}
 	sealed.Outcome, sealed.Summary = result.Status, result.Summary
 	sealed.ReportSHA256 = digest
 	if result.Status == "author-reported-fixed" {
-		data, err := ReadPilotFile(filepath.Join(dir, "candidate.json"), MaxPilotCandidateBytes)
+		data, err := ReadHostedFile(filepath.Join(dir, "candidate.json"), MaxHostedCandidateBytes)
 		if err != nil {
 			return sealed, err
 		}
@@ -197,7 +201,7 @@ func SealPilotResult(checkpoint Checkpoint, dir string) (PilotResult, error) {
 			paths[i] = file.Path
 		}
 		if len(CheckPaths(paths, checkpoint.Contract.ScopePaths, false)) != 0 {
-			return sealed, fmt.Errorf("the pilot candidate changes paths outside the approved scope")
+			return sealed, fmt.Errorf("the hosted candidate changes paths outside the approved scope")
 		}
 		hash := sha256.Sum256(data)
 		sealed.CandidateSHA256 = hex.EncodeToString(hash[:])
@@ -205,24 +209,24 @@ func SealPilotResult(checkpoint Checkpoint, dir string) (PilotResult, error) {
 	return sealed, nil
 }
 
-func LoadPilotResult(dir string) (PilotResult, error) {
-	var result PilotResult
-	data, err := ReadPilotFile(filepath.Join(dir, "pilot-result.json"), maxPilotReportBytes)
+func LoadHostedResult(dir string) (HostedResult, error) {
+	var result HostedResult
+	data, err := ReadHostedFile(filepath.Join(dir, "hosted-result.json"), maxHostedReportBytes)
 	if err != nil {
 		return result, err
 	}
 	if err := DecodeJSON(data, &result); err != nil {
 		return result, err
 	}
-	sealed, err := SealPilotResult(result.Checkpoint, dir)
+	sealed, err := SealHostedResult(result.Checkpoint, dir)
 	if err != nil {
 		return result, err
 	}
 	if sealed.CandidateSHA256 != result.CandidateSHA256 || sealed.ReportSHA256 != result.ReportSHA256 {
-		return result, fmt.Errorf("pilot package or author report differs from the sealed result")
+		return result, fmt.Errorf("hosted package or author report differs from the sealed result")
 	}
 	if result.Signature != nil && (result.Signature.Validate() != nil || result.Signature.Line() == "") {
-		return result, fmt.Errorf("invalid pilot result signature")
+		return result, fmt.Errorf("invalid hosted result signature")
 	}
 	sealed.Signature = result.Signature
 	return sealed, nil

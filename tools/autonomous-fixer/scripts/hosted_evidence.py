@@ -1,16 +1,29 @@
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from contextlib import contextmanager
+from pathlib import Path
 
-
-PREPARATION = ("bootstrap.log", "bootstrap.log.exit", "dependencies.log", "stand.log", "disk.txt", "controller.log")
+PREPARATION = (
+    "bootstrap.log",
+    "bootstrap.log.exit",
+    "dependencies.log",
+    "stand.log",
+    "disk.txt",
+    "controller.log",
+)
 RESULT = ("report.json", "config.json", "provider-usage.json", "metrics.json")
-STAGE = ("profile.json", "process.json", "response-raw.txt", "observed-agent.json")
+STAGE = (
+    "profile.json",
+    "process.json",
+    "response-raw.txt",
+    "submitted-result.json",
+    "observed-agent.json",
+    "provider-requests.json",
+)
 PUBLIC_CONFIG = ("task_id", "task_kind", "workflow", "hosted")
 PROFILE_FIELDS = ("Runtime", "Model", "Effort")
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -22,17 +35,33 @@ MAX_DEPTH = 12
 DIAGNOSTIC_TAIL_BYTES = 1024 * 1024
 PROCESS_FAILURES = {"process_error", "start_error", "canceled", "capture_error"}
 OPENCODE_ERROR_TYPES = {
-    "aborted", "permission.rejected", "tool.execution",
-    "provider.auth", "provider.budget-limit", "provider.chatgpt-limit", "provider.content-filter",
-    "provider.free-limit", "provider.go-limit", "provider.internal", "provider.invalid-output",
-    "provider.invalid-request", "provider.model-budget-limit", "provider.no-route", "provider.quota",
-    "provider.rate-limit", "provider.timeout", "provider.transport", "provider.unknown",
+    "aborted",
+    "permission.rejected",
+    "tool.execution",
+    "provider.auth",
+    "provider.budget-limit",
+    "provider.chatgpt-limit",
+    "provider.content-filter",
+    "provider.free-limit",
+    "provider.go-limit",
+    "provider.internal",
+    "provider.invalid-output",
+    "provider.invalid-request",
+    "provider.model-budget-limit",
+    "provider.no-route",
+    "provider.quota",
+    "provider.rate-limit",
+    "provider.timeout",
+    "provider.transport",
+    "provider.unknown",
     "provider.unsupported-operation",
 }
 OPENCODE_ERROR_MESSAGES = {
     "Prompt was not promoted": "prompt-not-promoted",
     "Session ended without a recorded outcome": "missing-session-outcome",
     "Session failed": "session-failed",
+    "Event stream disconnected during prompt execution": "stream-lost-during-execution",
+    "Event stream disconnected before prompt admission": "stream-lost-before-admission",
 }
 STDERR_SIGNALS = {
     b"event stream disconnected": "event-stream-disconnected",
@@ -70,8 +99,20 @@ def private_name(name):
     name = name.lower()
     return (
         name.startswith(".")
-        or name in {"home", "auth", "credentials", "secrets", "auth.json", "credentials.json"}
-        or name.endswith(("-home", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".pem", ".key"))
+        or name
+        in {"home", "auth", "credentials", "secrets", "auth.json", "credentials.json"}
+        or name.endswith(
+            (
+                "-home",
+                ".db",
+                ".db-wal",
+                ".db-shm",
+                ".sqlite",
+                ".sqlite3",
+                ".pem",
+                ".key",
+            )
+        )
     )
 
 
@@ -92,15 +133,45 @@ def last_opencode_error(data):
             continue
         error = event.get("error")
         if not isinstance(error, dict):
-            return {"type": "unknown"}
+            error = {}
         kind = error.get("type")
-        result = {"type": kind if isinstance(kind, str) and kind in OPENCODE_ERROR_TYPES else "unknown"}
+        result = {
+            "type": (
+                kind
+                if isinstance(kind, str) and kind in OPENCODE_ERROR_TYPES
+                else "unknown"
+            )
+        }
         message = error.get("message")
-        if isinstance(message, str) and message in OPENCODE_ERROR_MESSAGES:
-            result["reason"] = OPENCODE_ERROR_MESSAGES[message]
-        status = error.get("status")
-        if type(status) is int and 100 <= status <= 599:
-            result["http_status"] = status
+        if isinstance(message, str):
+            if message in OPENCODE_ERROR_MESSAGES:
+                result["reason"] = OPENCODE_ERROR_MESSAGES[message]
+            elif message.startswith(
+                "Cancelled a request for input this run cannot answer: "
+            ):
+                result["reason"] = "unanswered-form"
+            elif message.startswith("Session interrupted: "):
+                result["reason"] = "session-interrupted"
+            else:
+                lowered = message.lower().encode(errors="replace")
+                signals = [
+                    signal
+                    for marker, signal in STDERR_SIGNALS.items()
+                    if marker in lowered
+                ]
+                if signals:
+                    result["signals"] = signals
+        for key, value, minimum, maximum in (
+            ("http_status", error.get("status"), 100, 599),
+            ("timestamp_ms", event.get("timestamp"), 0, 2**53 - 1),
+            ("retry_after_ms", error.get("retryAfterMs"), 0, 2**53 - 1),
+        ):
+            if (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and minimum <= value <= maximum
+            ):
+                result[key] = value
         return result
     return None
 
@@ -113,6 +184,7 @@ class Evidence:
         self.bytes = 0
         self.entries = 0
         self.status = None
+        self.steps = {"final_author_step": None, "visual_author_step": None}
 
     def omit(self, path, reason):
         record = self.omissions.setdefault(reason, {"count": 0, "examples": []})
@@ -122,7 +194,12 @@ class Evidence:
 
     def save(self, path, data):
         with directory(self.destination, path[:-1], create=True) as parent:
-            fd = os.open(path[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+            fd = os.open(
+                path[-1],
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent,
+            )
             with os.fdopen(fd, "wb") as output:
                 output.write(data)
 
@@ -132,27 +209,30 @@ class Evidence:
             stated = os.stat(name, dir_fd=root, follow_symlinks=False)
             if not stat.S_ISREG(stated.st_mode) or stated.st_nlink != 1:
                 self.omit(path, "non_regular_or_linked")
-                return
+                return None
             if not tail and stated.st_size > limit:
                 self.omit(path, "size_limit")
-                return
+                return None
             fd = os.open(name, FILE_FLAGS, dir_fd=root)
             with os.fdopen(fd, "rb") as source:
                 opened = os.fstat(source.fileno())
-                if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(stated, opened):
+                if (
+                    not stat.S_ISREG(opened.st_mode)
+                    or opened.st_nlink != 1
+                    or not os.path.samestat(stated, opened)
+                ):
                     self.omit(path, "changed_during_read")
-                    return
+                    return None
                 if tail and opened.st_size > limit:
                     source.seek(-limit, os.SEEK_END)
                 data = source.read(limit + 1)
-        except FileNotFoundError:
-            return
-        except OSError:
-            self.omit(path, "unreadable")
-            return
+        except OSError as error:
+            if not isinstance(error, FileNotFoundError):
+                self.omit(path, "unreadable")
+            return None
         if len(data) > limit:
             self.omit(path, "size_limit")
-            return
+            return None
         return data, opened.st_size
 
     def record(self, path, data):
@@ -161,35 +241,57 @@ class Evidence:
             return
         self.save(path, data)
         self.bytes += len(data)
-        self.files.append({"path": "/".join(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        self.files.append(
+            {
+                "path": "/".join(path),
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
 
     def file(self, root, path):
         name = path[-1]
-        captured = self.read(root, path, min(MAX_FILE_BYTES, MAX_ARCHIVE_BYTES - self.bytes))
+        captured = self.read(
+            root, path, min(MAX_FILE_BYTES, MAX_ARCHIVE_BYTES - self.bytes)
+        )
         if captured is None:
             return
         data, _ = captured
-        if data.startswith((b"SQLite format 3\x00", b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")):
+        if data.startswith(
+            (b"SQLite format 3\x00", b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+        ):
             self.omit(path, "sqlite")
             return
         if path in (("result", "config.json"), ("result", "report.json")):
             try:
                 parsed = json.loads(data)
-                if not isinstance(parsed, dict):
-                    raise ValueError("Expected an object")
             except (UnicodeDecodeError, ValueError, RecursionError):
+                parsed = None
+            if not isinstance(parsed, dict):
                 self.omit(path, "invalid_json")
                 return
             if name == "config.json":
-                projected = {key: parsed[key] for key in PUBLIC_CONFIG if isinstance(parsed.get(key), (str, bool))}
+                projected = {
+                    key: parsed[key]
+                    for key in PUBLIC_CONFIG
+                    if isinstance(parsed.get(key), (str, bool))
+                }
                 for key in ("profile", "review_profile"):
                     profile = parsed.get(key)
                     if isinstance(profile, dict):
-                        projected[key] = {field: profile[field] for field in PROFILE_FIELDS if isinstance(profile.get(field), str)}
+                        projected[key] = {
+                            field: profile[field]
+                            for field in PROFILE_FIELDS
+                            if isinstance(profile.get(field), str)
+                        }
                 data = (json.dumps(projected, separators=(",", ":")) + "\n").encode()
             elif isinstance(parsed.get("status"), str):
                 self.status = parsed["status"][:100]
         self.record(path, data)
+
+    def submitted_result(self, step, path):
+        captured = self.read(step, (*path, "submitted-result.json"), 256)
+        return json_object(captured[0]) if captured else {}
 
     def runtime_failure(self, root, path):
         captured = self.read(root, (*path, "process.json"), 4096)
@@ -197,12 +299,19 @@ class Evidence:
             return
         process = json_object(captured[0])
         code = process.get("ExitCode")
+        # A JSON boolean is not an exit code.
+        # pylint: disable-next=unidiomatic-typecheck
         if type(code) is not int or code == 0 or not -1 <= code <= 255:
             return
         classification = process.get("Classification")
         report = {
             "exit_code": code,
-            "classification": classification if isinstance(classification, str) and classification in PROCESS_FAILURES else "unknown",
+            "classification": (
+                classification
+                if isinstance(classification, str)
+                and classification in PROCESS_FAILURES
+                else "unknown"
+            ),
         }
         reason_identified = False
         for stream, name in (("stderr", "stderr.log"), ("stdout", "stdout.jsonl")):
@@ -216,7 +325,11 @@ class Evidence:
                 details["truncated"] = True
             if stream == "stderr":
                 lowered = data.lower()
-                signals = [signal for marker, signal in STDERR_SIGNALS.items() if marker in lowered]
+                signals = [
+                    signal
+                    for marker, signal in STDERR_SIGNALS.items()
+                    if marker in lowered
+                ]
                 if signals:
                     details["signals"] = signals
                     reason_identified = True
@@ -226,19 +339,23 @@ class Evidence:
                 error = last_opencode_error(data)
                 if error is not None:
                     details["last_error"] = error
-                    if error["type"] != "unknown" or "reason" in error or "http_status" in error:
+                    if (
+                        error["type"] != "unknown"
+                        or "reason" in error
+                        or "signals" in error
+                        or "http_status" in error
+                    ):
                         reason_identified = True
             report[stream] = details
         if not reason_identified:
             report["reason"] = "unknown"
-        captured = self.read(root, (*path, "response-raw.txt"), 1024, tail=True)
-        if captured is not None:
-            outcome = captured[0].strip().rpartition(b"\n")[2].strip().lower()
-            for value in ("fixed", "needs-human", "blocked"):
-                if outcome == f"outcome: {value}".encode():
-                    report["author_reported_outcome"] = value
-                    break
-        self.record((*path, "runtime-failure.json"), (json.dumps(report, indent=2) + "\n").encode())
+        outcome = self.submitted_result(root, path).get("outcome")
+        if outcome in ("fixed", "needs-human", "blocked"):
+            report["author_reported_outcome"] = outcome
+        self.record(
+            (*path, "runtime-failure.json"),
+            (json.dumps(report, indent=2) + "\n").encode(),
+        )
 
     @contextmanager
     def source_dir(self, root, path):
@@ -276,6 +393,20 @@ class Evidence:
                 else:
                     self.file(root, child)
 
+    def collect_visual_evidence(self, step, name):
+        target = ("result", "evidence", name)
+        with self.source_dir(step, ("result", name, "evidence")) as alternate:
+            if alternate is None:
+                return
+            with directory(self.destination, target, create=True) as staged:
+                for phase in ("before", "after"):
+                    for suffix in ("light.png", "dark.png", "measurements.json"):
+                        filename = f"{phase}-{suffix}"
+                        try:
+                            os.stat(filename, dir_fd=staged, follow_symlinks=False)
+                        except FileNotFoundError:
+                            self.file(alternate, (*target, filename))
+
     def collect(self, source):
         with self.source_dir(source, ("preparation",)) as prep:
             if prep is not None:
@@ -286,6 +417,8 @@ class Evidence:
                 return
             for name in RESULT:
                 self.file(result, ("result", name))
+            author_steps = []
+            visual_sources = {}
             with os.scandir(result) as contents:
                 for index, entry in enumerate(contents):
                     if index >= MAX_ENTRIES:
@@ -298,16 +431,44 @@ class Evidence:
                                 self.runtime_failure(step, path)
                                 for name in STAGE:
                                     self.file(step, (*path, name))
+                                author_steps.append(path)
+                                receipt = self.submitted_result(step, path)
+                                if receipt.get("outcome") == "fixed":
+                                    visual_sources[entry.name] = receipt.get(
+                                        "evidence_step"
+                                    )
+                else:
+                    if author_steps:
+                        final = max(author_steps)[-1]
+                        visual = visual_sources.get(final)
+                        if ("result", visual) not in author_steps:
+                            visual = final
+                        self.steps = {
+                            "final_author_step": final,
+                            "visual_author_step": visual,
+                        }
             with self.source_dir(result, ("result", "evidence")) as evidence:
                 if evidence is not None:
                     self.walk(evidence, ("result", "evidence"), 1)
+            for path in author_steps:
+                with self.source_dir(result, path) as step:
+                    if step is not None:
+                        try:
+                            self.collect_visual_evidence(step, path[-1])
+                        except NotADirectoryError:
+                            self.omit(("result", "evidence", path[-1]), "path_conflict")
 
 
 def stage(source, destination):
-    if any(".." in path.parts or not path.is_absolute() or path == Path("/") for path in (source, destination)):
+    if any(
+        ".." in path.parts or not path.is_absolute() or path == Path("/")
+        for path in (source, destination)
+    ):
         raise ValueError("Supply absolute evidence paths without parent traversal")
     if destination.is_relative_to(source) or source.is_relative_to(destination):
-        raise ValueError("The staged evidence directory must be separate from the pilot directory")
+        raise ValueError(
+            "The staged evidence directory must be separate from the hosted directory"
+        )
     root = os.open("/", DIR_FLAGS)
     try:
         with directory(root, destination.parent.parts[1:]) as parent:
@@ -315,26 +476,40 @@ def stage(source, destination):
             with directory(parent, (destination.name,)) as target:
                 evidence = Evidence(target)
                 try:
-                    with directory(root, source.parts[1:]) as pilot:
-                        evidence.collect(pilot)
+                    with directory(root, source.parts[1:]) as hosted:
+                        evidence.collect(hosted)
                 except FileNotFoundError:
-                    evidence.omit((), "pilot_unavailable")
-                evidence.save(("manifest.json",), (json.dumps({
-                    "reported_status": evidence.status,
-                    "files": sorted(evidence.files, key=lambda file: file["path"]),
-                    "omissions": evidence.omissions,
-                }, indent=2) + "\n").encode())
+                    evidence.omit((), "hosted_unavailable")
+                evidence.save(
+                    ("manifest.json",),
+                    (
+                        json.dumps(
+                            {
+                                "reported_status": evidence.status,
+                                **evidence.steps,
+                                "files": sorted(
+                                    evidence.files, key=lambda file: file["path"]
+                                ),
+                                "omissions": evidence.omissions,
+                            },
+                            indent=2,
+                        )
+                        + "\n"
+                    ).encode(),
+                )
     finally:
         os.close(root)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Stage the files to retain from a hosted pilot")
-    parser.add_argument("pilot", type=Path)
+    parser = argparse.ArgumentParser(
+        description="Stage the files to retain from a hosted worker"
+    )
+    parser.add_argument("hosted", type=Path)
     parser.add_argument("evidence", type=Path)
     args = parser.parse_args()
     try:
-        stage(args.pilot, args.evidence)
+        stage(args.hosted, args.evidence)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

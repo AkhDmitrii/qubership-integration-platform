@@ -32,11 +32,11 @@ func TestAuditDeduplicatesRevisionAndIsIndependentOfInputOrder(t *testing.T) {
 	b := auditRecord(t, "head", "docs", "classifier", "repeat")
 	c := auditRecord(t, "head", "new-docs", "classifier", "updated")
 	assessedByAgent := auditRecord(t, "head", "docs", "agent", "assessor")
-	result, e := auditRecords([]string{a, b, c, a, assessedByAgent}, "pilot", 1)
+	result, e := auditRecords([]string{a, b, c, a, assessedByAgent}, "hosted", 1)
 	if e != nil || result.EligibleRevisions != 2 || result.PendingRevisions != 2 || len(result.Candidates) != 2 {
 		t.Fatal(result, e)
 	}
-	reversed, e := auditRecords([]string{c, b, a, assessedByAgent}, "pilot", 1)
+	reversed, e := auditRecords([]string{c, b, a, assessedByAgent}, "hosted", 1)
 	if e != nil || !reflect.DeepEqual(result, reversed) {
 		t.Fatal("input order changed sample", result, reversed, e)
 	}
@@ -47,7 +47,7 @@ func TestAuditDeduplicatesRevisionAndIsIndependentOfInputOrder(t *testing.T) {
 	if count != 3 {
 		t.Fatal("repeated observations lost", result)
 	}
-	none, e := auditRecords([]string{a, b, c}, "pilot", 0)
+	none, e := auditRecords([]string{a, b, c}, "hosted", 0)
 	if e != nil || len(none.Candidates) != 0 || none.PendingRevisions != 2 {
 		t.Fatal(none, e)
 	}
@@ -67,7 +67,7 @@ func TestAuditSkipsRevisionWithSuppliedJudgmentAndPreservesCorrection(t *testing
 	if e = docfeedback.WriteNew(path, corrected); e != nil {
 		t.Fatal(e)
 	}
-	result, e := auditRecords([]string{pending, repeated, path}, "pilot", 1)
+	result, e := auditRecords([]string{pending, repeated, path}, "hosted", 1)
 	if e != nil || result.AlreadyAssessedRevisions != 1 || result.PendingRevisions != 0 || len(result.Candidates) != 0 {
 		t.Fatal(result, e)
 	}
@@ -76,7 +76,7 @@ func TestAuditSkipsRevisionWithSuppliedJudgmentAndPreservesCorrection(t *testing
 		t.Fatal(summary, e)
 	}
 	next := auditRecord(t, "head", "new-docs", "classifier", "later")
-	result, e = auditRecords([]string{pending, path, next}, "pilot", 1)
+	result, e = auditRecords([]string{pending, path, next}, "hosted", 1)
 	if e != nil || len(result.Candidates) != 1 || result.Candidates[0].Sample.Identity.DocsSHA != "new-docs" {
 		t.Fatal(result, e)
 	}
@@ -85,7 +85,7 @@ func TestAuditCommandWritesOnlyNewCandidateArtifact(t *testing.T) {
 	source := auditRecord(t, "head", "docs", "classifier", "first")
 	before, _ := os.ReadFile(source)
 	output := filepath.Join(t.TempDir(), "audit.json")
-	args := []string{"audit", "--seed", "pilot", "--fraction", "1", "--output", output, source}
+	args := []string{"audit", "--seed", "hosted", "--fraction", "1", "--output", output, source}
 	if e := run(args); e != nil {
 		t.Fatal(e)
 	}
@@ -101,7 +101,7 @@ func TestAuditCommandWritesOnlyNewCandidateArtifact(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatal("source feedback changed")
 	}
-	for _, bad := range [][]string{{"audit"}, {"audit", "--output", filepath.Join(t.TempDir(), "missing-policy.json"), source}, {"audit", "--seed", "pilot", "--fraction", "NaN", "--output", filepath.Join(t.TempDir(), "nan.json"), source}} {
+	for _, bad := range [][]string{{"audit"}, {"audit", "--output", filepath.Join(t.TempDir(), "missing-policy.json"), source}, {"audit", "--seed", "hosted", "--fraction", "NaN", "--output", filepath.Join(t.TempDir(), "nan.json"), source}} {
 		if e := run(bad); e == nil {
 			t.Fatal("invalid audit command accepted", bad)
 		}

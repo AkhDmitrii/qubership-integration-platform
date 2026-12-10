@@ -96,6 +96,9 @@ func validatePublicationPlan(plan Plan) error {
 	if err != nil || len(digest) != sha256.Size {
 		return fmt.Errorf("publication plan has no bound preparation packet")
 	}
+	if plan.Resolution != nil && plan.PacketSHA256 != Digest(plan.Resolution) {
+		return fmt.Errorf("publication plan has an unbound intake resolution")
+	}
 	return nil
 }
 
@@ -277,7 +280,7 @@ func ValidateCandidate(ctx context.Context, plan Plan, runDir, sourcePath string
 		return c, e
 	}
 	c.jev = proof.Report.Response
-	routing, e := doctriage.SelectRoute(packet, proof.Report, proof.Routing.Policy)
+	routing, e := doctriage.ReplayRoute(packet, proof.Report, proof.Routing.Policy, proof.Routing.Version)
 	if e != nil {
 		return c, e
 	}

@@ -16,13 +16,30 @@ No branch publishes to GitHub. `delivery-draft.json` records proposed actions wi
 
 The required skill is `docs-authoring`, rather than `fix-issue`. The full root guidance, selected instructions, task, and attachments are bound to the context packet. Include `english-developer-style` in the selected instructions. Use the actual documentation tree when a historical skill example names an older page path.
 
-Supply a frozen issue and merged-change packet. Configured triage selects the entry route from the recorded probabilities and consistency checks; simply attaching a prediction does not enable routing. A positive Jev prediction remains a hypothesis for the combined writer to investigate. Incomplete evidence goes to `docs-assess`. A valid no-change result finishes without a mandatory second reviewer. Code, environment configuration, developer reference, and product help have different audiences. The controller permits writes only under `help/docs/`. A no-change result needs evidence showing why the current help remains adequate or why the change falls outside its reader scope.
+Supply a frozen issue and merged-change packet. A PR that changes only the fixer can cite issues used in its tests. Intake ignores those mentions unless GitHub identifies the PR as closing the issue.
+Configured triage selects the entry route from the recorded probabilities and consistency checks; simply attaching a prediction does not enable routing.
+A positive Jev prediction remains a hypothesis for the combined writer to investigate.
+Incomplete evidence goes to `docs-assess`.
+A valid no-change result finishes without a mandatory second reviewer.
+Product help covers inputs that users send directly to a supported API. Check whether the reader can predict what the operation will do from the documented inputs, including inputs omitted from a request.
+The controller permits writes only under `help/docs/`.
+A no-change result needs evidence showing why the current help remains adequate or why the change falls outside its reader scope.
 
 The decision contains an action (`needed`, `no_change`, or `investigate`) and a separate reason. `needed` uses `missing_guidance` or `stale_guidance`. `no_change` uses `already_covered`, `restored_behavior`, `no_explanation_needed`, `internal_only`, `outside_help_scope`, or `preexisting_only`. `investigate` uses `insufficient_evidence` or `scope_unclear`.
 
 Each claim has an ID, the relevant behavior, attribution, a `needs_change` flag, source evidence, documentation evidence, and the proposed action. Attribution is `change_related`, `unchanged`, or `unclear`; unclear attribution requires investigation. A needed decision requires at least one change-related claim needing an edit. A no-change decision cannot contain a main claim needing an edit.
 
-Independent preexisting defects go in `separate_findings`, with `preexisting_independent` attribution and their own evidence. They are recorded for separate triage and cannot justify a PR for this issue. The assessor compares before and after behavior and reads complete sections and linked explanations before classifying a statement as wrong. The writer works only on required change-related claims. Independent review checks that the actual patch respects this scope. These declarations preserve the intended scope; they do not prove semantic correctness by themselves. Claims and separate findings from assessment cannot disappear during writing or repair. Their IDs, attribution, `needs_change` values, and collection membership remain fixed. The same checks apply when resuming final verification. Every returned evidence reference points to a new file in the current invocation's external evidence directory; source/doc paths and line numbers go inside those files. Independent reviewers receive the contract and evidence rather than the author's conversation.
+Independent preexisting defects go in `separate_findings`, with `preexisting_independent` attribution and their own evidence.
+They are recorded for separate triage and cannot justify a PR for this issue.
+The assessor compares before and after behavior and reads complete sections and linked explanations before classifying a statement as wrong.
+The writer works only on required change-related claims.
+Independent review checks that the actual patch respects this scope.
+These declarations preserve the intended scope; they do not prove semantic correctness by themselves.
+Claims and separate findings from assessment cannot disappear during writing or repair.
+Their IDs, attribution, `needs_change` values, and collection membership remain fixed.
+The same checks apply when resuming final verification.
+Every returned evidence reference points to a new file in the current invocation's external evidence directory; source/doc paths and line numbers go inside those files.
+Independent reviewers receive the contract and evidence rather than the author's conversation.
 
 If a writer omits a required claim from an otherwise parsed declaration, the controller returns a precise protocol finding and requests a corrected declaration. Repeating the same error on the same candidate stops with a question. It does not silently discard already-covered consumers from the assessment.
 
@@ -52,7 +69,7 @@ Use the same native runtime fields as the implementation cycle, with:
 }
 ```
 
-This fragment needs the absolute workspace, task/output directories, runtime binary/version, catalog, and login fields described in `WORK-CYCLE.md`. It is not an instruction to start a model call. The dedicated checkout starts clean; generated indexes, check scripts, and reports belong outside it.
+This fragment needs the absolute workspace, task/output directories, runtime binary/version, catalog, and login fields described in `WORK-CYCLE.md`. It is not an instruction to start a model call. The dedicated checkout starts clean; generated indices, check scripts, and reports belong outside it.
 
 To enable classifier routing, include both files in `context.attachments` and add:
 
@@ -71,7 +88,7 @@ Paths may be absolute or relative to `task_directory`; both must resolve to sele
 
 Document the check procedures in `task.md`. For prose verified against source, no product startup or A/B dataset is required. Execute commands or capture the product when the changed claim actually needs that evidence. Existing broken links or unrelated baseline lint problems must be distinguished from new problems rather than silently repaired or reported as new regressions.
 
-PR drafts use `Related #N` without closing keywords. The future GitHub publisher must revalidate the issue, project status, merged basis, candidate, and current documentation before creating effects. It must also adapt the repository's closing-link gate. The local draft does not establish that those GitHub integrations are ready.
+The GitHub publisher removes standalone `Related #N` lines for the source issue from the draft and adds one footer before the publication marker. It preserves references in prose and fenced examples. Issue-closing keywords are prohibited because the documentation workflow completes the issue after merge.
 
 ## Repeat only final verification
 
@@ -95,8 +112,8 @@ go -C tools/autonomous-fixer run ./cmd/work-metrics /absolute/path/to/work-outpu
 
 The result is an estimate, not a subscription invoice. It excludes preparation and human review. The metric collector preserves unknown usage and includes only finished invocations.
 
-Module tests cover all three branches and the native fake-process path. They reject source edits from an assessor/reviewer, writes outside help, dropped claims, missing or stale checks, and overwritten evidence. Product code is unchanged, so no new product E2E case is required for this controller change.
+Module tests cover all three branches and the native fake-process path. They reject source edits from an assessor/reviewer, writes outside help, dropped claims, missing or stale checks, and overwritten evidence. Product code is unchanged, so no new product end-to-end case is required for this controller change.
 
 ## Large evidence packets
 
-The GitHub pilot sets `context.attachments_as_files: true`. Root instructions, the documentation skill and task text remain inline in full. Evidence attachments remain complete files, listed by relative name, size and SHA256 in the context packet; the native prompt supplies their task directory. Verification still reads and hashes every file before and after work, including relocated publication checks. This avoids the native CLI's initial-input character limit without silently truncating issue evidence.
+The documentation workflow on GitHub Actions sets `context.attachments_as_files: true` to fit the native CLI's initial prompt limit. The prompt includes the complete root instructions, documentation skill, and task text. It gives the task directory for the evidence files, which the context packet lists by relative name, size, and SHA-256 digest. Verification reads and hashes each file before and after work, including after relocation for publication.

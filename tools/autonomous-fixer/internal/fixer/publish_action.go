@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func (s *actionSession) publicationRun(ctx context.Context, candidate PilotCandidate) (WorkflowRun, error) {
+func (s *actionSession) publicationRun(ctx context.Context, candidate HostedCandidate) (WorkflowRun, error) {
 	var run WorkflowRun
 	execution, err := s.adapter.execution(candidate.ExecutionID)
 	if err != nil {
@@ -80,15 +80,15 @@ func (s *actionSession) ensureNoPendingStop(ctx context.Context, run WorkflowRun
 
 func (s *actionSession) publishAction(ctx context.Context, operation string, output ActionResult) (ActionResult, error) {
 	automatic := s.cfg.EventName == "workflow_run" || s.completionNotifier()
-	if (!automatic && s.cfg.EventName != "workflow_dispatch") || s.state == nil || s.state.PilotCandidate == nil {
-		return output, fmt.Errorf("select an issue with an authorized pilot candidate")
+	if (!automatic && s.cfg.EventName != "workflow_dispatch") || s.state == nil || s.state.HostedCandidate == nil {
+		return output, fmt.Errorf("select an issue with an authorized hosted candidate")
 	}
 	state := s.state
-	candidate := *state.PilotCandidate
+	candidate := *state.HostedCandidate
 	runID := strconv.FormatInt(candidate.Run.RunID, 10)
 	attempt := strconv.Itoa(candidate.Run.RunAttempt)
 	if s.cfg.Inputs["candidate_run"] != runID || s.cfg.Inputs["candidate_attempt"] != attempt {
-		return output, fmt.Errorf("the selected run and attempt differ from the recorded pilot candidate")
+		return output, fmt.Errorf("the selected run and attempt differ from the recorded hosted candidate")
 	}
 	if automatic {
 		if err := s.completion(ctx); err != nil {
@@ -99,10 +99,10 @@ func (s *actionSession) publishAction(ctx context.Context, operation string, out
 		}
 	}
 	if operation == "confirm-publish" {
-		if err := s.confirmPilotPublication(ctx, candidate); err != nil {
+		if err := s.confirmHostedPublication(ctx, candidate); err != nil {
 			return output, err
 		}
-		output.Result = &Result{State: s.state, Disposition: "published", Reason: "Draft pull request confirmed."}
+		output.Result = &Result{State: s.state, Disposition: "published", Reason: "Pull request confirmed."}
 		return output, nil
 	}
 	current, err := s.adapter.Context(ctx, nil)
@@ -123,14 +123,14 @@ func (s *actionSession) publishAction(ctx context.Context, operation string, out
 	} else if !Allowed(current.AllowedActors, s.cfg.Actor, s.cfg.TriggeringActor) {
 		return output, fmt.Errorf("the publication operators are outside AGENT_ALLOWED_ACTORS")
 	}
-	if state.PilotPublication != nil && state.Phase == "waiting-ci" {
-		output.Result = &Result{State: state, Disposition: "already-published", Reason: "The candidate already has a draft pull request."}
+	if state.HostedPublication != nil && state.Phase == "waiting-ci" {
+		output.Result = &Result{State: state, Disposition: "already-published", Reason: "The candidate already has a pull request."}
 		return output, nil
 	}
 	if state.Phase != "awaiting-publication" || state.Desired != "running" || len(openQuestions(state)) != 0 || len(active(state)) != 0 {
-		return output, fmt.Errorf("the pilot candidate is no longer awaiting publication")
+		return output, fmt.Errorf("the hosted candidate is no longer awaiting publication")
 	}
-	if err := validatePilotCandidate(state, candidate); err != nil {
+	if err := validateHostedCandidate(state, candidate); err != nil {
 		return output, err
 	}
 	run, err := s.publicationRun(ctx, candidate)
@@ -140,7 +140,7 @@ func (s *actionSession) publishAction(ctx context.Context, operation string, out
 	if err := s.ensureNoPendingStop(ctx, run, current.AllowedActors); err != nil {
 		return output, err
 	}
-	name := pilotArtifactName(candidate.Run)
+	name := hostedArtifactName(candidate.Run)
 	id, err := s.artifact(ctx, run, name)
 	if err != nil {
 		return output, err
@@ -154,7 +154,7 @@ func (s *actionSession) publishAction(ctx context.Context, operation string, out
 			return output, err
 		}
 		s.run = &run
-		result := s.cfg.PilotResult
+		result := s.cfg.HostedResult
 		if result == nil || s.validateCheckpoint(&result.Checkpoint) != nil || result.CandidateSHA256 != candidate.CandidateSHA256 || result.ReportSHA256 != candidate.ReportSHA256 || !reflect.DeepEqual(result.Signature, candidate.Signature) {
 			return output, fmt.Errorf("the downloaded artifact differs from the registered candidate")
 		}
@@ -180,15 +180,14 @@ func (s *actionSession) publishAction(ctx context.Context, operation string, out
 	return output, nil
 }
 
-func (s *actionSession) confirmPilotPublication(ctx context.Context, candidate PilotCandidate) error {
-	publication := s.cfg.PilotPublication
-	if publication == nil || s.state.Phase != "awaiting-publication" || publication.Number <= 0 || !commitPattern.MatchString(publication.SHA) || publication.Branch != pilotBranch(s.issue.Number, candidate.Run) {
-		return fmt.Errorf("invalid pilot publication confirmation")
+func (s *actionSession) confirmHostedPublication(ctx context.Context, candidate HostedCandidate) error {
+	publication := s.cfg.HostedPublication
+	if publication == nil || s.state.Phase != "awaiting-publication" || publication.Number <= 0 || !commitPattern.MatchString(publication.SHA) || publication.Branch != hostedBranch(s.issue.Number, candidate.Run) {
+		return fmt.Errorf("invalid hosted publication confirmation")
 	}
 	var pr struct {
 		Number int64  `json:"number"`
 		State  string `json:"state"`
-		Draft  bool   `json:"draft"`
 		URL    string `json:"html_url"`
 		Body   string `json:"body"`
 		Head   struct {
@@ -205,14 +204,14 @@ func (s *actionSession) confirmPilotPublication(ctx context.Context, candidate P
 	if err := s.cfg.Client.Request(ctx, "GET", fmt.Sprintf("/pulls/%d", publication.Number), nil, &pr); err != nil {
 		return err
 	}
-	if pr.Number != publication.Number || pr.State != "open" || !pr.Draft || pr.Head.Ref != publication.Branch || pr.Head.SHA != publication.SHA || pr.Head.Repo.FullName != s.state.Repository || pr.Base.Ref != s.repo.DefaultBranch || pr.Base.Repo.FullName != s.state.Repository || !commitPattern.MatchString(pr.Base.SHA) {
-		return fmt.Errorf("the draft pull request differs from the publication receipt")
+	if pr.Number != publication.Number || pr.State != "open" || pr.Head.Ref != publication.Branch || pr.Head.SHA != publication.SHA || pr.Head.Repo.FullName != s.state.Repository || pr.Base.Ref != s.repo.DefaultBranch || pr.Base.Repo.FullName != s.state.Repository || !commitPattern.MatchString(pr.Base.SHA) {
+		return fmt.Errorf("the pull request differs from the publication receipt")
 	}
 	if candidate.Signature != nil && candidate.Signature.Append(pr.Body) != pr.Body {
-		return fmt.Errorf("the draft pull request signature differs from the worker result")
+		return fmt.Errorf("the pull request signature differs from the worker result")
 	}
 	next := cloneState(s.state)
-	next.PilotPublication = &PilotPublication{
+	next.HostedPublication = &HostedPublication{
 		Number: pr.Number, Branch: pr.Head.Ref, SHA: pr.Head.SHA, URL: pr.URL,
 		BaseRef: pr.Base.Ref, BaseSHA: pr.Base.SHA,
 	}

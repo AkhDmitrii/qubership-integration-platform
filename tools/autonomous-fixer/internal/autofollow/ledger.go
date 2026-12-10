@@ -37,7 +37,7 @@ type revisionInput struct {
 type ledger struct {
 	requests    []requestRecord
 	assignments map[int64]hostedrevision.Assignment
-	completed   map[int64]bool
+	results     map[int64]string
 	published   map[string]int64
 	markers     map[string]time.Time
 }
@@ -53,7 +53,7 @@ func (c *controller) comments(ctx context.Context) ([]fixer.Comment, error) {
 		if err := json.Unmarshal(item, &comment); err != nil {
 			return nil, fmt.Errorf("invalid pull request comment: %w", err)
 		}
-		if comment.ID > 0 && comment.User == c.bot {
+		if comment.ID > 0 && c.authors.Contains(comment.User) {
 			comments = append(comments, comment)
 		}
 	}
@@ -69,18 +69,18 @@ func (c *controller) ledger(ctx context.Context) (ledger, error) {
 	if err != nil {
 		return ledger{}, err
 	}
-	assignments, err := hostedrevision.Assignments(comments, c.bot, c.repo.ID, c.pr.Number)
+	assignments, err := hostedrevision.Assignments(comments, c.authors, c.repo.ID, c.pr.Number)
 	if err != nil {
 		return ledger{}, err
 	}
 	book := ledger{
 		assignments: assignments,
-		completed:   map[int64]bool{},
-		published:   hostedrevision.PublishedRevisions(comments, c.bot, c.repo.ID, c.pr.Number),
+		results:     map[int64]string{},
+		published:   hostedrevision.PublishedRevisions(comments, c.authors, c.repo.ID, c.pr.Number),
 		markers:     map[string]time.Time{},
 	}
 	for id, assignment := range assignments {
-		book.completed[id] = hostedrevision.RevisionResultRecorded(comments, c.bot, assignment)
+		book.results[id] = hostedrevision.RevisionResultStatus(comments, c.authors, assignment)
 	}
 	for _, comment := range comments {
 		line, _, _ := strings.Cut(comment.Body, "\n")
@@ -114,8 +114,9 @@ func (c *controller) ledger(ctx context.Context) (ledger, error) {
 
 func (c *controller) post(ctx context.Context, body string) (int64, error) {
 	var comment fixer.Comment
-	err := c.client.Request(ctx, "POST", fmt.Sprintf("/issues/%d/comments", c.pr.Number), map[string]string{"body": body}, &comment)
-	if err == nil && comment.ID > 0 && comment.User == c.bot && comment.Body == body {
+	writer := c.authors.Writer()
+	err := c.client.CreateIssueComment(ctx, c.pr.Number, writer, body, &comment)
+	if err == nil && comment.ID > 0 && comment.User == writer && comment.Body == body {
 		return comment.ID, nil
 	}
 	comments, readErr := c.comments(ctx)
@@ -166,11 +167,8 @@ func redeliveryKey(id int64) string {
 }
 
 func (c *controller) workflowRun(run fixer.WorkflowRun) bool {
-	branch := c.repo.DefaultBranch
-	file := ".github/workflows/" + workWorkflow
-	return run.ID > 0 && run.RunAttempt > 0 && shaPattern.MatchString(run.HeadSHA) && run.HeadBranch == branch &&
-		agentpr.SameRepository(run.HeadRepository, c.repo) &&
-		(run.Path == file || run.Path == file+"@"+branch || run.Path == file+"@refs/heads/"+branch)
+	return run.ID > 0 && run.RunAttempt > 0 && shaPattern.MatchString(run.HeadSHA) && run.HeadBranch == c.repo.DefaultBranch &&
+		agentpr.SameRepository(run.HeadRepository, c.repo)
 }
 
 func (c *controller) active(ctx context.Context, book ledger) (bool, error) {
@@ -178,7 +176,7 @@ func (c *controller) active(ctx context.Context, book ledger) (bool, error) {
 		if assignment.PullID != c.pr.ID {
 			return false, fmt.Errorf("revision receipt belongs to another pull request")
 		}
-		if book.completed[id] {
+		if book.results[id] != "" {
 			continue
 		}
 		var run fixer.WorkflowRun
@@ -215,7 +213,7 @@ func (c *controller) findDispatches(ctx context.Context, earliest time.Time) (ma
 			return nil, fmt.Errorf("invalid revision workflow run: %w", err)
 		}
 		identity, err := run.RevisionIdentity()
-		if !identity.Automatic || identity.PullNumber != c.pr.Number || run.Actor != c.bot {
+		if !identity.Automatic || identity.PullNumber != c.pr.Number || run.Actor != c.authors.Actions {
 			continue
 		}
 		id := identity.RequestID

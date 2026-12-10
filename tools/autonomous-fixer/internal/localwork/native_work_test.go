@@ -15,6 +15,11 @@ import (
 func TestDefaultNativeWorkflowRunsOneAuthorWithReviewersAndNoControllerStages(t *testing.T) {
 	cfg := agentFixture(t)
 	cfg.Workflow = ""
+	cfg.Profile = experimentruntime.Profile{Runtime: "codex", Model: "gpt-6-luna", Effort: "high"}
+	catalog := `{"models":[{"slug":"gpt-6-luna","context_window":200000,"supported_reasoning_levels":[{"effort":"high"},{"effort":"xhigh"}]}]}`
+	if err := os.WriteFile(cfg.ModelCatalog, []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.RequiredCoverage = []workcycle.Coverage{{CriterionID: "signed-response", Consumer: "desktop client"}}
 	cfg.RequiredCriteria = []string{"signed-response"}
 	cfg.RequiredChecks = []workcycle.Check{{ID: "signature-regression", Scope: "wire adapter"}}
@@ -56,7 +61,7 @@ func TestDefaultNativeWorkflowRunsOneAuthorWithReviewersAndNoControllerStages(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"--offline", "checks/wire", "signed-response", "desktop client", "signature-regression", "wire adapter", "via-global-list", "Open the saved item from the global list.", nativeFixIssueSkill, filepath.Join(cfg.TaskDirectory, "task.md"), "Codex's native subagents", "choose two small inputs", "gpt-6.1-terra", "Do not commit, push, publish, write to GitHub"} {
+	for _, required := range []string{"--offline", "checks/wire", "signed-response", "desktop client", "signature-regression", "wire adapter", "via-global-list", "Open the saved item from the global list.", nativeFixIssueSkill, filepath.Join(cfg.TaskDirectory, "task.md"), "Codex's native subagents for the review with model gpt-6-luna and xhigh reasoning effort", "run the same inputs on the base revision and the candidate", "independently choose at least one supported input variant that the author's tests do not cover", "outside the reported case", "Do not commit, push, publish, write to GitHub"} {
 		if !strings.Contains(string(prompt), required) {
 			t.Fatalf("native prompt omitted %q", required)
 		}
@@ -64,10 +69,14 @@ func TestDefaultNativeWorkflowRunsOneAuthorWithReviewersAndNoControllerStages(t 
 	if strings.Contains(string(prompt), "Project conventions.") || strings.Contains(string(prompt), "Controller input:") {
 		t.Fatal("native prompt packed the project's instructions")
 	}
+	if strings.Contains(string(prompt), "the base reproduction and a healthy control fail at the same environment prerequisite") ||
+		strings.Contains(string(prompt), "After review, run only checks tied to a finding") {
+		t.Fatal("local native prompt included hosted verification rules")
+	}
 	var command experimentruntime.Command
 	readAgentJSON(t, filepath.Join(dir, "command.json"), &command)
 	args := strings.Join(command.Args, " ")
-	for _, required := range []string{"--enable multi_agent ", "--disable apps ", `agents.default_subagent_model="gpt-6.1-terra"`, `agents.default_subagent_reasoning_effort="medium"`} {
+	for _, required := range []string{"--enable multi_agent ", "--disable apps ", "--model gpt-6-luna ", `model_reasoning_effort="high"`, `agents.default_subagent_model="gpt-6-luna"`, `agents.default_subagent_reasoning_effort="xhigh"`} {
 		if !strings.Contains(args, required) {
 			t.Fatalf("native command omitted %q", required)
 		}
@@ -86,6 +95,13 @@ func TestNativeWorkflowPreservesFailedRuntimeResponse(t *testing.T) {
 	readAgentJSON(t, filepath.Join(cfg.OutputDirectory, "report.json"), &saved)
 	if saved.Status != report.Status || saved.Summary != report.Summary || saved.Error == "" {
 		t.Fatal("saved failure lost the runtime report", saved)
+	}
+}
+
+func TestLocalBoldOutcome(t *testing.T) {
+	text := "Waiting for a decision.\n**Outcome: needs-human**"
+	if got := authorReportedStatus(normalizeAuthorOutcome(text)); got != "needs-human" {
+		t.Errorf("bold outcome produced %q", got)
 	}
 }
 

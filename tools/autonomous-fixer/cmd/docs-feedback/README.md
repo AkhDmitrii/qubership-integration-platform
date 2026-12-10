@@ -38,17 +38,23 @@ go -C tools/autonomous-fixer run ./cmd/docs-feedback summary \
   /absolute/path/to/adjudicated-feedback.json
 ```
 
-A dataset `case_id` identifies the task and classifier input. An `observation_id` also binds the provider request ID and worker report hash, so repeated calls remain separate observations. An adjudicated record supersedes its predecessor within that observation. The summary counts distinct dataset cases and observations separately, retains repeated attempts, and rejects conflicting current labels for one observation. Groups distinguish the model, classifier policy, routing policy, and recommendation reason. Human and model judgments remain separate, and pending observations stay out of judgment counts. The summary does not estimate overall accuracy or economic savings.
+A dataset `case_id` identifies the task and classifier input.
+An `observation_id` also binds the provider request ID and worker report hash, so repeated calls remain separate observations.
+An adjudicated record supersedes its predecessor within that observation.
+The summary counts distinct dataset cases and observations separately, retains repeated attempts, and rejects conflicting current labels for one observation.
+Groups distinguish the model, classifier policy, routing policy, and recommendation reason.
+Human and model judgments remain separate, and pending observations stay out of judgment counts.
+The summary does not estimate overall accuracy or economic savings.
 
 Library entry points are `Import`, `Adjudicate`, `Validate`, `WriteNew`, `Evidence`, and `Summarize` in `internal/docfeedback`. Exported records can be adjudicated after a policy upgrade without reinterpreting their original predictions. Importing a run requires the classifier policy understood by the installed importer.
 
 ## Sample automatic no-change outcomes
 
-Select a reproducible fraction of pending automatic no-change results for an independent audit:
+Select a reproducible fraction of pending automatic no-change results for an independent audit. Set `audit_seed` to your campaign's seed. For a rerun, use the seed recorded in the audit manifest.
 
 ```bash
 go -C tools/autonomous-fixer run ./cmd/docs-feedback audit \
-  --seed docs-pilot-2026-11 \
+  --seed "$audit_seed" \
   --fraction 0.10 \
   --output /absolute/path/to/new-audit-candidates.json \
   /absolute/path/to/pending-feedback.json \
@@ -63,6 +69,6 @@ Only completed `docs-no-change` results with classifier origin qualify. An asses
 
 The command writes a new immutable candidate file and changes no feedback records. It neither invokes a model nor publishes a comment, closes an issue, or changes any of the three documentation routes. A completed local no-change result does not itself prove that GitHub closed the issue. The output is an audit work list, not a list of confirmed mistakes.
 
-For this pilot, Terra performs the independent documentation assessment on selected candidates. Record the result with `adjudicate`, using `--actor-type model` and the actual model identity, evidence, timestamp, and one of the existing judgment kinds. Use `missed_needed_change` only when the supplied implementation required a help change that the classifier missed. Human corrections use `--actor-type human`. The existing `summary` command keeps these judgments separate and retains the observed no-change result alongside its later correction. It does not treat model agreement as ground truth.
+The November 2026 evaluation designated Terra as the independent documentation reviewer. Record a model assessment with `adjudicate`, using `--actor-type model` and the actual model identity, evidence, timestamp, and one of the existing judgment kinds. Use `missed_needed_change` only when the supplied implementation required a help change that the classifier missed. Human corrections use `--actor-type human`. The existing `summary` command keeps these judgments separate and retains the observed no-change result alongside its later correction. It does not treat model agreement as ground truth.
 
 No additional documentation reviewer is required for outcomes outside the sample. A scheduler can consume the candidate file later; this command supplies selection and provenance only.

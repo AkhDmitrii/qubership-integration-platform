@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const stateMarker = "qip-agent-state:"
+const stateMarker = "<!-- qip-agent-state:"
 
 func escapeComment(text string) string {
 	var result strings.Builder
@@ -43,25 +43,29 @@ func EncodeStateComment(state *State) (string, error) {
 		return "", err
 	}
 	lines := []string{"## Agent task", "", "Phase: " + escapeComment(state.Phase), fmt.Sprintf("Revision: %d", state.Revision), "", "Commands: `/agent status`, `/agent stop`, `/agent resume`, `/agent retry`."}
-	if candidate := state.PilotCandidate; candidate != nil && state.Phase == "awaiting-publication" {
+	if candidate := state.HostedCandidate; candidate != nil && state.Phase == "awaiting-publication" {
 		lines = append(lines, "", fmt.Sprintf("The author reported a fix. Review [worker run %d, attempt %d](https://github.com/%s/actions/runs/%d/attempts/%d) before publication.",
 			candidate.Run.RunID, candidate.Run.RunAttempt, state.Repository, candidate.Run.RunID, candidate.Run.RunAttempt))
 	}
-	if publication := state.PilotPublication; publication != nil {
-		lines = append(lines, "", fmt.Sprintf("Draft pull request #%d was published. It awaits checks and human review.", publication.Number))
+	if publication := state.HostedPublication; publication != nil {
+		lines = append(lines, "", fmt.Sprintf("Pull request #%d was published. It awaits checks and human review.", publication.Number))
 	}
-	for _, q := range state.Decisions {
+	for i, q := range state.Decisions {
 		if q.Status != "open" {
 			continue
 		}
 		question := escapeComment(q.Question)
 		for _, effect := range state.Effects {
-			if effect.Kind == "report-pilot" && effect.Payload.DecisionID == q.ID && effect.Result != nil {
+			if effect.Kind == "report-hosted" && effect.Payload.DecisionID == q.ID && effect.Result != nil {
 				question = fmt.Sprintf("[Read the worker's request](#issuecomment-%d).", effect.Result.CommentID)
 				break
 			}
 		}
-		lines = append(lines, "", fmt.Sprintf("Question %s (version %d, contract %d):", escapeComment(q.ID), q.Version, q.ContractVersion), question, "", "Resume condition: "+escapeComment(q.ResumeCondition), "", "Answer with: "+escapeComment(fmt.Sprintf("/agent answer %s %d %d <answer>", q.ID, q.Version, q.ContractVersion)))
+		if q.workerBlocked() {
+			lines = append(lines, "", "Worker blocked", question, "", retryWorker)
+			continue
+		}
+		lines = append(lines, "", fmt.Sprintf("Question %d", i+1), question, "", "Resume condition: "+escapeComment(q.ResumeCondition), "", "Answer with `"+answerCommand(state, i)+"`.")
 		if q.Kind == "no-change" {
 			lines = append(lines, "Replace the answer placeholder with `confirm` to accept no change, or `continue` to request more work.")
 		} else {
@@ -96,23 +100,26 @@ func DecodeStateComment(body string) (*State, error) {
 }
 
 type CommentStore struct {
-	client        *GitHubClient
-	repository    string
-	issue, botID  int64
-	taskID        string
-	canonicalID   int64
-	observed      *State
-	read, unknown bool
+	client           *GitHubClient
+	repository       string
+	issue            int64
+	authors          EngineeringAuthors
+	taskID           string
+	canonicalUpdated string
+	canonicalID      int64
+	canonicalAuthor  GitHubUser
+	observed         *State
+	read, unknown    bool
 }
 
-func NewCommentStore(client *GitHubClient, repo string, issue int64, botID int64, taskID string) *CommentStore {
-	return &CommentStore{client: client, repository: repo, issue: issue, botID: botID, taskID: taskID}
+func NewEngineeringCommentStore(client *GitHubClient, repo string, issue int64, authors EngineeringAuthors, taskID string) *CommentStore {
+	return &CommentStore{client: client, repository: repo, issue: issue, authors: authors, taskID: taskID}
 }
 func (s *CommentStore) binding(state *State) bool {
 	return state != nil && state.Repository == s.repository && state.IssueNumber == s.issue && state.TaskID == s.taskID
 }
 func (s *CommentStore) inspect(ctx context.Context) (*State, error) {
-	if s.client == nil || s.issue <= 0 || s.botID <= 0 || s.taskID == "" {
+	if s.client == nil || s.issue <= 0 || s.authors.Actions.ID <= 0 || s.taskID == "" {
 		return nil, fmt.Errorf("invalid comment store identity")
 	}
 	items, err := s.client.List(ctx, fmt.Sprintf("/issues/%d/comments", s.issue), "")
@@ -125,20 +132,22 @@ func (s *CommentStore) inspect(ctx context.Context) (*State, error) {
 		if json.Unmarshal(item, &comment) != nil {
 			return nil, fmt.Errorf("invalid comment")
 		}
-		if comment.User.ID == s.botID && comment.User.Type == "Bot" && strings.Contains(comment.Body, stateMarker) {
+		if s.authors.Contains(comment.User) && strings.Contains(comment.Body, stateMarker) {
 			marked = append(marked, comment)
 		}
 	}
 	if len(marked) > 1 {
 		return nil, fmt.Errorf("duplicate state comments")
 	}
-	if s.canonicalID != 0 && (len(marked) != 1 || marked[0].ID != s.canonicalID) {
+	if s.canonicalID != 0 && (len(marked) != 1 || marked[0].ID != s.canonicalID || marked[0].User != s.canonicalAuthor) {
 		return nil, fmt.Errorf("canonical state comment changed")
 	}
 	if len(marked) == 0 {
 		return nil, nil
 	}
+	s.canonicalUpdated = marked[0].UpdatedAt
 	s.canonicalID = marked[0].ID
+	s.canonicalAuthor = marked[0].User
 	if s.canonicalID <= 0 {
 		return nil, fmt.Errorf("invalid state comment identity")
 	}
@@ -162,7 +171,7 @@ func (s *CommentStore) ReadState(ctx context.Context) (StateRead, error) {
 	}
 	s.read = true
 	s.observed = cloneState(state)
-	return StateRead{Status: "ok", State: state}, nil
+	return StateRead{Status: "ok", State: state, updatedAt: s.canonicalUpdated}, nil
 }
 func (s *CommentStore) WriteState(ctx context.Context, state *State) error {
 	if s.unknown || !s.read {
@@ -189,16 +198,15 @@ func (s *CommentStore) WriteState(ctx context.Context, state *State) error {
 	if !reflect.DeepEqual(live, s.observed) {
 		return fmt.Errorf("task state changed before writing")
 	}
-	payload := struct {
-		Body string `json:"body"`
-	}{body}
 	if s.canonicalID == 0 {
 		var created Comment
-		err = s.client.Request(ctx, "POST", fmt.Sprintf("/issues/%d/comments", s.issue), payload, &created)
+		author := s.authors.Writer()
+		err = s.client.CreateIssueComment(ctx, s.issue, author, body, &created)
 		if err == nil && created.ID > 0 {
 			s.canonicalID = created.ID
+			s.canonicalAuthor = author
 		}
 		return err
 	}
-	return s.client.Request(ctx, "PATCH", fmt.Sprintf("/issues/comments/%d", s.canonicalID), payload, nil)
+	return s.client.UpdateIssueComment(ctx, s.canonicalID, s.canonicalAuthor, body)
 }
