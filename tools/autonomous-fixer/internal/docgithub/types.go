@@ -111,8 +111,13 @@ func (p Plan) Validate() error {
 		}
 	case resolveDuplicate:
 		canonical := p.Resolution.Canonical
-		if canonical != nil && canonical.Issue > 0 && canonical.Issue != p.IssueNumber && canonical.CommentID > 0 && canonical.PlanID != "" {
-			return nil
+		if canonical != nil && canonical.Issue > 0 && canonical.Issue != p.IssueNumber {
+			if canonical.CommentID > 0 && canonical.PlanID != "" {
+				return nil
+			}
+			if canonical.PullRequest > 0 && canonical.Decision == "needed" && validCommitSHA.MatchString(canonical.MergeSHA) {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("invalid documentation intake resolution")

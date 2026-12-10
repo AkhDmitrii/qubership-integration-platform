@@ -42,7 +42,7 @@ func TestBuildUsesOnlyCommitsExplicitlyScopedToIssue(t *testing.T) {
 	const siblingPath = "ui/sibling.tsx"
 	initial := commit(docs, "Current help", "Initial")
 	git("switch", "-c", "feature")
-	first := commit(firstPath, "Resolve each service call", "Record the assessment\n\nRefs #688")
+	first := commit(firstPath, "Resolve each service call", "Record the assessment\n\nRefs #688, #689")
 	sibling := commit(siblingPath, "Add a sibling button", "This change mentions #688 as context")
 	second := commit(secondPath, "Record the HTTP method", "Record the intent\n\nRefs: owner/repo#688")
 	git("switch", "main")
@@ -73,6 +73,24 @@ func TestBuildUsesOnlyCommitsExplicitlyScopedToIssue(t *testing.T) {
 			r.PRs[1].DiffTipSHA != second || r.PRs[1].BaseSHA != sibling ||
 			r.PRs[0].MergeSHA != merged || r.PRs[1].MergeSHA != merged {
 			t.Errorf("Build() reports = %+v, want commit ranges for %s and %s in merge %s", r.PRs, first, second, merged)
+		}
+	})
+
+	t.Run("parent packet with children that share a commit", func(t *testing.T) {
+		cfg := config(merged, second, 3, second)
+		covered := []PR{{Number: 1095, MergeSHA: merged, Target: "main", Commits: []string{first}}}
+		cfg.Issue.RelatedDocumentation = []RelatedDocumentation{
+			{Issue: 689, PlanID: "child-review", CommentID: 1, ImplementingPRs: covered, Decision: "needed"},
+			{Issue: 690, PlanID: "duplicate-review", CommentID: 2, ImplementingPRs: covered, Decision: "no_change"},
+		}
+		p, r, err := Build(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.CanClassify() || !slices.Equal(p.ChangedPaths, []string{secondPath}) ||
+			strings.Contains(p.Diff, firstPath) || strings.Contains(p.Diff, siblingPath) ||
+			len(r.PRs) != 1 || r.PRs[0].DiffTipSHA != second {
+			t.Errorf("Build() included more than the parent's residual implementation. Paths: %v, reports: %v, diff: %s", p.ChangedPaths, r.PRs, p.Diff)
 		}
 	})
 

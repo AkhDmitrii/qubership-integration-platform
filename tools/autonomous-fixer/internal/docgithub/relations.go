@@ -168,7 +168,7 @@ func (c *Client) reviewRelationshipScope(ctx context.Context, issue issueInfo, p
 		if err != nil {
 			return evidence, err
 		}
-		prs, ambiguous = residualImplementation(prs, ambiguous, []docpacket.RelatedDocumentation{*canonical}, false)
+		prs, ambiguous = residualImplementation(prs, ambiguous, []docpacket.RelatedDocumentation{*canonical})
 		if implementation := implementationNumbers(prs, ambiguous); len(implementation) > 0 {
 			return evidence, &ReviewHold{Reason: "duplicate-conflicting-evidence", Issues: []int{ref.Number}, PullRequests: implementation}
 		}
@@ -203,7 +203,7 @@ func (c *Client) reviewRelationshipScope(ctx context.Context, issue issueInfo, p
 	if err != nil {
 		return evidence, err
 	}
-	evidence.PRs, evidence.Ambiguous = residualImplementation(evidence.PRs, evidence.Ambiguous, evidence.Children, true)
+	evidence.PRs, evidence.Ambiguous = residualImplementation(evidence.PRs, evidence.Ambiguous, evidence.Children)
 	return evidence, nil
 }
 
@@ -251,6 +251,13 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 	if err != nil {
 		return nil, 0, err
 	}
+	publisher, err := c.API.User(ctx, login)
+	if err != nil {
+		return nil, 0, err
+	}
+	if publisher.ID <= 0 || !strings.EqualFold(publisher.Login, login) {
+		return nil, 0, fmt.Errorf("configured documentation publisher identity is unavailable")
+	}
 	comments, err := c.API.List(ctx, fmt.Sprintf("/issues/%d/comments", ref.Number), "")
 	if err != nil {
 		return nil, 0, err
@@ -262,7 +269,7 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 		if err := json.Unmarshal(raw, &comment); err != nil {
 			return nil, 0, err
 		}
-		if !strings.EqualFold(comment.User.Login, login) || comment.User.ID <= 0 ||
+		if !strings.EqualFold(comment.User.Login, login) || comment.User.ID != publisher.ID ||
 			!strings.HasPrefix(comment.Body, "<!-- qip-docs:") {
 			continue
 		}
@@ -275,7 +282,8 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 		}
 	}
 	if latest.Plan == nil {
-		return nil, 0, nil
+		manual, err := c.readManualDocumentation(ctx, issue, project, sha, visiting)
+		return manual, 0, err
 	}
 	p := *latest.Plan
 	if p.IssueNodeID != issue.NodeID || p.IssueTitle != issue.Title || p.IssueBodyHash != Digest(issue.Body) ||
@@ -284,6 +292,7 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 		return nil, 0, nil
 	}
 	ancestor := p.BaseSHA
+	documentationMerge := ""
 	if latest.PRNumber > 0 {
 		pr, state, err := readDocumentationPR(ctx, c, latest.PRNumber, login)
 		if err != nil {
@@ -305,6 +314,7 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 		if err != nil {
 			return nil, 0, err
 		}
+		documentationMerge = ancestor
 	} else if latest.Decision != "no_change" || latest.CommitSHA != "" || latest.PRAttempted {
 		return nil, 0, nil
 	}
@@ -346,23 +356,31 @@ func (c *Client) readRelatedDocumentation(ctx context.Context, ref relatedIssue,
 		covered = append(covered, p.Resolution.Canonical.ImplementingPRs...)
 	}
 	return &docpacket.RelatedDocumentation{
-		Issue: ref.Number, PlanID: p.ID, CommentID: commentID, PullRequest: latest.PRNumber,
+		Issue: ref.Number, PlanID: p.ID, CommentID: commentID, PullRequest: latest.PRNumber, MergeSHA: documentationMerge,
 		ImplementingPRs: covered, Decision: latest.Decision, Title: p.IssueTitle, Result: latest.IssueComment,
 	}, 0, nil
 }
 
 func (c *Client) verifyAncestor(ctx context.Context, ancestor, tip string) error {
-	if ancestor == tip {
-		return nil
-	}
-	var compare struct{ Status string }
-	if err := c.Request(ctx, "GET", "/compare/"+url.PathEscape(ancestor)+"..."+url.PathEscape(tip), nil, &compare); err != nil {
+	found, err := c.commitIsAncestor(ctx, ancestor, tip)
+	if err != nil {
 		return err
 	}
-	if compare.Status != "ahead" && compare.Status != "identical" {
+	if !found {
 		return fmt.Errorf("commit %s is not on the default branch", ancestor)
 	}
 	return nil
+}
+
+func (c *Client) commitIsAncestor(ctx context.Context, ancestor, tip string) (bool, error) {
+	if ancestor == tip {
+		return true, nil
+	}
+	var compare struct{ Status string }
+	if err := c.Request(ctx, "GET", "/compare/"+url.PathEscape(ancestor)+"..."+url.PathEscape(tip), nil, &compare); err != nil {
+		return false, err
+	}
+	return compare.Status == "ahead" || compare.Status == "identical", nil
 }
 
 func relationSkipMessage(reason string) string {
@@ -381,6 +399,8 @@ func relationSkipMessage(reason string) string {
 		return "Check the parent issue's child relationships before assessing the remaining documentation scope."
 	case "cyclic-review-relationships":
 		return "Check the issue relationships. Completing this documentation review would depend on its own result."
+	case "related-documentation-unverified":
+		return "Check whether the related documentation pull request covers the current issue and its implementation."
 	default:
 		return ""
 	}

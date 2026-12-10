@@ -255,17 +255,19 @@ func (c *Client) linked(ctx context.Context, number int, related []docpacket.Rel
 		if useScope {
 			selectedPR.Commits = match.Commits
 		}
-		paths := map[string]string{fmt.Sprintf("/pulls/%d/files", n): ""}
+		paths := []string{fmt.Sprintf("/pulls/%d/files", n)}
+		collection := ""
 		if useScope {
-			paths = map[string]string{}
+			paths = nil
+			collection = "files"
 			for _, sha := range match.Commits {
-				paths["/commits/"+sha] = "files"
+				paths = append(paths, "/commits/"+sha)
 			}
 		}
 		production := false
 		includesTests := false
 		implementation := strong[n] || useScope
-		for path, collection := range paths {
+		for _, path := range paths {
 			files, err := c.API.List(ctx, path, collection)
 			if err != nil {
 				return nil, nil, nil, err
@@ -291,7 +293,7 @@ func (c *Client) linked(ctx context.Context, number int, related []docpacket.Rel
 			excluded = append(excluded, n)
 			continue
 		}
-		if !implementation || (knownShared && !shared[n] && !useScope) {
+		if !implementation || (shared[n] && !useScope) {
 			ambiguous = append(ambiguous, n)
 			continue
 		}
@@ -300,7 +302,7 @@ func (c *Client) linked(ctx context.Context, number int, related []docpacket.Rel
 	return selected, excluded, ambiguous, nil
 }
 
-func residualImplementation(prs []docpacket.PR, ambiguous []int, related []docpacket.RelatedDocumentation, parent bool) ([]docpacket.PR, []int) {
+func residualImplementation(prs []docpacket.PR, ambiguous []int, related []docpacket.RelatedDocumentation) ([]docpacket.PR, []int) {
 	if len(related) == 0 {
 		return prs, ambiguous
 	}
@@ -324,7 +326,7 @@ func residualImplementation(prs []docpacket.PR, ambiguous []int, related []docpa
 			residual = append(residual, pr)
 			continue
 		}
-		if fullyCovered[pr.Number] || (parent && len(pr.Commits) == 0) {
+		if fullyCovered[pr.Number] {
 			continue
 		}
 		if len(pr.Commits) == 0 {
@@ -344,7 +346,7 @@ func residualImplementation(prs []docpacket.PR, ambiguous []int, related []docpa
 	}
 	unresolved := []int{}
 	for _, number := range ambiguous {
-		if !covered[number] || (!parent && !fullyCovered[number]) {
+		if !fullyCovered[number] {
 			unresolved = append(unresolved, number)
 		}
 	}
@@ -459,10 +461,14 @@ func revalidate(ctx context.Context, c *Client, p Plan, ancestorSHA string) (Cur
 	project.Number = p.Project.Number
 	relationships, err := c.reviewRelationships(ctx, issue, project, sha)
 	if err != nil {
+		var hold *ReviewHold
+		if errors.As(err, &hold) {
+			return current, fmt.Errorf("%w: %w", errStaleRelationships, hold)
+		}
 		return current, err
 	}
 	if Digest(relationships.Resolution) != Digest(p.Resolution) || Digest(relationships.Children) != Digest(p.RelatedDocumentation) {
-		return current, fmt.Errorf("verified documentation relationships changed after preparation")
+		return current, errStaleRelationships
 	}
 	if p.Resolution != nil {
 		return current, nil

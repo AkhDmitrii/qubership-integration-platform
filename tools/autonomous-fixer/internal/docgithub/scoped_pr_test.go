@@ -88,56 +88,93 @@ func TestScopedReferencesFindsIssueCommitsInsideLargePR(t *testing.T) {
 	}
 }
 
-func TestLinkedKeepsTheWholeDirectlyClosingPRWithAnIssueCommit(t *testing.T) {
+func TestLinkedScopesADirectlyClosingPRWithSharedCommitEvidence(t *testing.T) {
 	const repository = "org/repo"
 	merge := strings.Repeat("a", 40)
 	commit := strings.Repeat("b", 40)
-	pr := map[string]any{
-		"number": 2, "merged": true, "state": "MERGED", "baseRefName": "main",
-		"repository":  map[string]string{"nameWithOwner": repository},
-		"mergeCommit": map[string]string{"oid": merge},
-	}
-	client := projectClientFixture(t, repository, func(w http.ResponseWriter, r *http.Request) {
-		write := func(response any) {
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				t.Errorf("encode GitHub response: %v", err)
+	for _, tc := range []struct {
+		name         string
+		closed       []map[string]string
+		hasReference bool
+		filesPath    string
+		wantScope    []string
+	}{
+		{
+			name:         "single issue with a commit reference",
+			closed:       []map[string]string{{"id": "ISSUE"}},
+			hasReference: true,
+			filesPath:    "/repos/org/repo/pulls/2/files",
+		},
+		{
+			name:         "multiple issues with a commit reference",
+			closed:       []map[string]string{{"id": "ISSUE"}, {"id": "ANOTHER"}},
+			hasReference: true,
+			filesPath:    "/repos/org/repo/commits/" + commit,
+			wantScope:    []string{commit},
+		},
+		{
+			name:      "multiple issues share the full implementation",
+			closed:    []map[string]string{{"id": "ISSUE"}, {"id": "ANOTHER"}},
+			filesPath: "/repos/org/repo/pulls/2/files",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := map[string]any{
+				"number": 2, "merged": true, "state": "MERGED", "baseRefName": "main",
+				"repository":              map[string]string{"nameWithOwner": repository},
+				"mergeCommit":             map[string]string{"oid": merge},
+				"closingIssuesReferences": map[string]any{"nodes": tc.closed},
 			}
-		}
-		if r.URL.Path == "/repos/org/repo/pulls/2/files" {
-			write([]map[string]string{{"filename": "ui/Trigger.tsx"}, {"filename": "ui/Settings.tsx"}})
-			return
-		}
-		if r.URL.Path != "/graphql" {
-			t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		var request struct{ Query string }
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode GraphQL request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		node := map[string]any{"closer": pr}
-		if strings.Contains(request.Query, "itemTypes:[REFERENCED_EVENT]") {
-			node = map[string]any{
-				"isDirectReference": true, "commitRepository": map[string]string{"nameWithOwner": repository},
-				"commit": map[string]any{
-					"oid": commit, "message": "Update the trigger\n\nRefs #1",
-					"associatedPullRequests": map[string]any{"nodes": []any{pr}},
-				},
+			client := projectClientFixture(t, repository, func(w http.ResponseWriter, r *http.Request) {
+				write := func(response any) {
+					if err := json.NewEncoder(w).Encode(response); err != nil {
+						t.Errorf("encode GitHub response: %v", err)
+					}
+				}
+				if r.URL.Path == tc.filesPath && len(tc.wantScope) == 0 {
+					write([]map[string]string{{"filename": "ui/Trigger.tsx"}, {"filename": "ui/Settings.tsx"}})
+					return
+				}
+				if r.URL.Path == tc.filesPath && len(tc.wantScope) > 0 {
+					write(map[string]any{"files": []map[string]string{{"filename": "ui/Trigger.tsx"}}})
+					return
+				}
+				if r.URL.Path != "/graphql" {
+					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				var request struct{ Query string }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode GraphQL request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				nodes := []any{map[string]any{"closer": pr}}
+				if strings.Contains(request.Query, "itemTypes:[REFERENCED_EVENT]") {
+					nodes = nil
+					if tc.hasReference {
+						nodes = []any{map[string]any{
+							"isDirectReference": true, "commitRepository": map[string]string{"nameWithOwner": repository},
+							"commit": map[string]any{
+								"oid": commit, "message": "Update the trigger\n\nRefs #1",
+								"associatedPullRequests": map[string]any{"nodes": []any{pr}},
+							},
+						}}
+					}
+				}
+				write(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{
+					"number": 1, "id": "ISSUE", "timelineItems": map[string]any{"nodes": nodes},
+				}}}})
+			})
+			selected, excluded, ambiguous, err := client.linked(t.Context(), 1, nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		write(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{
-			"number": 1, "id": "ISSUE", "timelineItems": map[string]any{"nodes": []any{node}},
-		}}}})
-	})
-	selected, excluded, ambiguous, err := client.linked(t.Context(), 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != 1 || selected[0].Number != 2 || selected[0].MergeSHA != merge ||
-		len(selected[0].Commits) != 0 || len(excluded) != 0 || len(ambiguous) != 0 {
-		t.Errorf("linked(1) selected %v, excluded %v, ambiguous %v; want the full change from directly closing PR #2 at %s", selected, excluded, ambiguous, merge)
+			if len(selected) != 1 || selected[0].Number != 2 || selected[0].MergeSHA != merge ||
+				!slices.Equal(selected[0].Commits, tc.wantScope) || len(excluded) != 0 || len(ambiguous) != 0 {
+				t.Errorf("linked(1) selected %v, excluded %v, ambiguous %v; want directly closing PR #2 at %s with commit scope %v", selected, excluded, ambiguous, merge, tc.wantScope)
+			}
+		})
 	}
 }

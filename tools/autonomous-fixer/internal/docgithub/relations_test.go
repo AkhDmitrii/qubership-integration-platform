@@ -45,6 +45,64 @@ func TestDuplicateUsesOnlyTheVerifiedCanonicalResult(t *testing.T) {
 	}
 }
 
+func TestDuplicateCanUseTheCanonicalsMergedManualHelpPR(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.completeManualDocumentation(t)
+
+	prepared, err := Prepare(t.Context(), c, 1, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := Publish(t.Context(), c, bindRelationshipPlan(prepared.Plan), "", PublishOptions{Actor: "alice", Apply: true})
+	if err != nil || result.Status != "completed" || result.PRNumber != 0 ||
+		!strings.Contains(result.IssueComment, "merged documentation PR #3") || a.doneCalls != 1 || a.prCreates != 0 {
+		t.Errorf("Publish() = %+v, %v, %d project updates, %d new PRs; want completion using manual documentation PR #3",
+			result, err, a.doneCalls, a.prCreates)
+	}
+}
+
+func TestMixedManualPRDoesNotCertifyCanonicalDocumentation(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.completeManualDocumentation(t)
+	a.prFiles = append(a.prFiles, map[string]string{"filename": "engine/unrelated.go"})
+	a.pr.ChangedFiles = 2
+
+	_, err := Prepare(t.Context(), c, 1, 12)
+	wantReviewHold(t, err, "related-documentation-unverified", []int{10}, []int{3})
+}
+
+func TestManualDocumentationDoesNotCertifyLaterImplementation(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.completeManualDocumentation(t)
+	a.mergeSHA = strings.Repeat("b", 40)
+
+	_, err := Prepare(t.Context(), c, 1, 12)
+	wantReviewHold(t, err, "related-documentation-unverified", []int{10}, []int{2, 3})
+}
+
+func TestCanonicalRequirementEditInvalidatesPreparedManualEvidence(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.completeManualDocumentation(t)
+	prepared, err := Prepare(t.Context(), c, 1, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.relatedBody = "Support the new and legacy configurations."
+
+	_, err = Publish(t.Context(), c, bindRelationshipPlan(prepared.Plan), "", PublishOptions{Actor: "alice", Apply: true})
+	if !errors.Is(err, errStaleRelationships) || a.commentCreates != 0 || a.doneCalls != 0 {
+		t.Errorf("Publish() = %v, %d comments, %d project updates; want stale manual evidence before any write", err, a.commentCreates, a.doneCalls)
+	}
+}
+
 func TestDuplicateWaitsWhenCanonicalReviewIsUnverified(t *testing.T) {
 	c, a := relatedReviewFixture(t)
 	a.reason = "DUPLICATE"
@@ -54,6 +112,28 @@ func TestDuplicateWaitsWhenCanonicalReviewIsUnverified(t *testing.T) {
 
 	_, err := Prepare(t.Context(), c, 1, 12)
 	wantReviewHold(t, err, "duplicate-awaiting-canonical", []int{10}, nil)
+}
+
+func TestDuplicateWithIndependentImplementationNeedsMaintainerReview(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.completeRelatedPublication(t, false)
+	a.independentImplementation = true
+
+	_, err := Prepare(t.Context(), c, 1, 12)
+	wantReviewHold(t, err, "duplicate-conflicting-evidence", []int{10}, []int{7})
+}
+
+func TestDuplicateCycleNeedsMaintainerReview(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.reason = "DUPLICATE"
+	a.canonical = 10
+	a.relatedCanonical = 1
+	a.completeRelatedPublication(t, false)
+
+	_, err := Prepare(t.Context(), c, 1, 12)
+	wantReviewHold(t, err, "cyclic-review-relationships", []int{1}, nil)
 }
 
 func TestDuplicatePublicationStopsWhenTheCanonicalRelationshipChanges(t *testing.T) {
@@ -101,6 +181,22 @@ func TestParentWithOnlyChildImplementationReachesResidualAssessment(t *testing.T
 	}
 }
 
+func TestParentKeepsItsOwnCommitFromTheSamePullRequest(t *testing.T) {
+	c, a := relatedReviewFixture(t)
+	a.children = []int{10}
+	a.scopedSharedImplementation = true
+	a.completeRelatedPublication(t, false)
+
+	result, err := Prepare(t.Context(), c, 1, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Plan.ImplementingPRs) != 1 || result.Plan.ImplementingPRs[0].Number != 2 ||
+		!slices.Equal(result.Plan.ImplementingPRs[0].Commits, []string{strings.Repeat("e", 40)}) {
+		t.Errorf("Prepare() implementation is %v, want only the parent commit from PR #2", result.Plan.ImplementingPRs)
+	}
+}
+
 func TestNotPlannedCompletesDocumentationWithoutClosingIssueAgain(t *testing.T) {
 	c, a := relatedReviewFixture(t)
 	a.reason = "NOT_PLANNED"
@@ -145,11 +241,16 @@ func bindRelationshipPlan(p Plan) Plan {
 
 type relatedReviewAPI struct {
 	*publicationAPI
-	reason             string
-	canonical          int
-	children           []int
-	relatedComments    []issueComment
-	rootImplementation bool
+	reason                     string
+	canonical                  int
+	relatedCanonical           int
+	relatedBody                string
+	children                   []int
+	relatedComments            []issueComment
+	rootImplementation         bool
+	independentImplementation  bool
+	scopedSharedImplementation bool
+	manualDocumentation        bool
 }
 
 func relatedReviewFixture(t *testing.T) (*Client, *relatedReviewAPI) {
@@ -159,7 +260,7 @@ func relatedReviewFixture(t *testing.T) (*Client, *relatedReviewAPI) {
 			plan: Plan{Repository: "org/repo", IssueTitle: "Parent request", BaseSHA: strings.Repeat("a", 40)}, state: "closed", project: "REVIEW",
 			head: strings.Repeat("a", 40), viewerLogin: "agent-bot",
 		},
-		reason: "COMPLETED", rootImplementation: true,
+		reason: "COMPLETED", rootImplementation: true, relatedBody: "Implement the child feature.",
 	}
 	server := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && strings.HasPrefix(r.URL.Path, "/repos/org/repo/issues/10") {
@@ -172,12 +273,16 @@ func relatedReviewFixture(t *testing.T) (*Client, *relatedReviewAPI) {
 
 func (a *relatedReviewAPI) completeRelatedPublication(t *testing.T, withPR bool) {
 	t.Helper()
+	implementation := docpacket.PR{Number: 2, MergeSHA: a.head, Target: "main"}
+	if a.scopedSharedImplementation {
+		implementation.Commits = []string{strings.Repeat("f", 40)}
+	}
 	p := bindRelationshipPlan(Plan{
 		Version: "docs-plan-v2", Repository: "org/repo", IssueNumber: 10, IssueNodeID: "ISSUE-10",
-		IssueTitle: "Child request", IssueBodyHash: Digest("Implement the child feature."), IssueState: "closed",
+		IssueTitle: "Child request", IssueBodyHash: Digest(a.relatedBody), IssueState: "closed",
 		DefaultBranch: "main", BaseSHA: a.head, PacketSHA256: strings.Repeat("b", 64),
 		Project:         Project{Number: 12, ID: "PROJECT", ItemID: "ITEM", StatusFieldID: "FIELD", ReviewOptionID: "REVIEW", DoneOptionID: "DONE"},
-		ImplementingPRs: []docpacket.PR{{Number: 2, MergeSHA: a.head, Target: "main"}},
+		ImplementingPRs: []docpacket.PR{implementation},
 	})
 	state := Publication{
 		PlanID: p.ID, Plan: &p, Decision: "no_change", Status: "completed", Applied: true,
@@ -209,15 +314,41 @@ func (a *relatedReviewAPI) completeRelatedPublication(t *testing.T, withPR bool)
 	}}
 }
 
+func (a *relatedReviewAPI) completeManualDocumentation(t *testing.T) {
+	t.Helper()
+	a.completeRelatedPublication(t, true)
+	a.relatedComments = []issueComment{}
+	a.pr.Body = "Closes #10"
+	a.manualDocumentation = true
+}
+
 func (a *relatedReviewAPI) serve(w http.ResponseWriter, r *http.Request) {
 	write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 	graph := func(value any) { write(map[string]any{"data": value}) }
 	switch r.URL.Path {
+	case "/users/agent-bot":
+		write(fixer.GitHubUser{ID: 99, Login: a.viewerLogin})
+		return
 	case "/repos/org/repo/issues/10":
-		write(map[string]any{"number": 10, "node_id": "ISSUE-10", "title": "Child request", "body": "Implement the child feature.", "state": "closed"})
+		write(map[string]any{"number": 10, "node_id": "ISSUE-10", "title": "Child request", "body": a.relatedBody, "state": "closed"})
+		return
+	case "/repos/org/repo/compare/" + a.mergeSHA + "..." + a.head:
+		write(map[string]string{"status": "ahead"})
+		return
+	case "/repos/org/repo/compare/" + a.head + "..." + a.mergeSHA:
+		write(map[string]string{"status": "behind"})
 		return
 	case "/repos/org/repo/issues/10/comments":
 		write(a.relatedComments)
+		return
+	case "/repos/org/repo/pulls/7/files":
+		write([]map[string]string{{"filename": "engine/separate-feature.go"}})
+		return
+	case "/repos/org/repo/commits/" + strings.Repeat("e", 40):
+		write(map[string]any{"files": []map[string]string{{"filename": "engine/parent-feature.go"}}})
+		return
+	case "/repos/org/repo/commits/" + strings.Repeat("f", 40):
+		write(map[string]any{"files": []map[string]string{{"filename": "engine/child-feature.go"}}})
 		return
 	case "/repos/org/repo/actions/variables/AGENT_ORG_BOT_LOGIN":
 		write(map[string]string{"value": a.viewerLogin})
@@ -253,13 +384,52 @@ func (a *relatedReviewAPI) serve(w http.ResponseWriter, r *http.Request) {
 					nodes = append(nodes, ref(child))
 				}
 			}
+			if request.Variables.Number == 10 && a.relatedCanonical > 0 {
+				reason = "DUPLICATE"
+				issue["duplicateOf"] = ref(a.relatedCanonical)
+			}
 			issue["state"], issue["stateReason"] = state, reason
 			issue["subIssues"] = map[string]any{"totalCount": len(nodes), "nodes": nodes}
 			graph(map[string]any{"repository": map[string]any{"issue": issue}})
 			return
 		}
-		if strings.Contains(request.Query, "itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]") && !a.rootImplementation && request.Variables.Number == 1 {
-			graph(map[string]any{"repository": map[string]any{"issue": map[string]any{"id": "ISSUE", "timelineItems": map[string]any{"nodes": []any{}}}}})
+		if strings.Contains(request.Query, "itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]") {
+			issueNode := "ISSUE"
+			if request.Variables.Number == 10 {
+				issueNode = "ISSUE-10"
+			}
+			var nodes []any
+			if request.Variables.Number == 10 || a.rootImplementation {
+				number := 2
+				if issueNode == "ISSUE" && a.independentImplementation {
+					number = 7
+				}
+				pr := a.implementationPR(number)
+				if a.scopedSharedImplementation {
+					pr["closingIssuesReferences"] = map[string]any{"nodes": []map[string]string{{"id": "ISSUE"}, {"id": "ISSUE-10"}}}
+				}
+				nodes = append(nodes, map[string]any{"closer": pr})
+			}
+			if request.Variables.Number == 10 && a.manualDocumentation {
+				nodes = append(nodes, map[string]any{"closer": a.implementationPR(3)})
+			}
+			graph(map[string]any{"repository": map[string]any{"issue": map[string]any{"id": issueNode, "timelineItems": map[string]any{"nodes": nodes}}}})
+			return
+		}
+		if a.scopedSharedImplementation && strings.Contains(request.Query, "itemTypes:[REFERENCED_EVENT]") {
+			commits := []string{strings.Repeat("f", 40)}
+			if request.Variables.Number == 1 {
+				commits = append(commits, strings.Repeat("e", 40))
+			}
+			var nodes []any
+			for _, sha := range commits {
+				commit := map[string]any{
+					"oid": sha, "message": fmt.Sprintf("Implement the feature\n\nRefs #%d", request.Variables.Number),
+					"associatedPullRequests": map[string]any{"nodes": []any{a.implementationPR(2)}},
+				}
+				nodes = append(nodes, map[string]any{"isDirectReference": true, "commitRepository": map[string]string{"nameWithOwner": "org/repo"}, "commit": commit})
+			}
+			graph(map[string]any{"repository": map[string]any{"issue": map[string]any{"number": request.Variables.Number, "timelineItems": map[string]any{"nodes": nodes}}}})
 			return
 		}
 		if strings.Contains(request.Query, "projectV2(number:") && request.Variables.Node == "ISSUE-10" {
@@ -270,4 +440,15 @@ func (a *relatedReviewAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.publicationAPI.serve(w, r)
+}
+
+func (a *relatedReviewAPI) implementationPR(number int) map[string]any {
+	merge := a.head
+	if number == 3 {
+		merge = a.mergeSHA
+	}
+	return map[string]any{
+		"number": number, "merged": true, "state": "MERGED", "baseRefName": "main",
+		"repository": map[string]string{"nameWithOwner": "org/repo"}, "mergeCommit": map[string]string{"oid": merge},
+	}
 }

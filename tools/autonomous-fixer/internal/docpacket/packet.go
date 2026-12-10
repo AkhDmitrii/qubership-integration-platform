@@ -35,14 +35,17 @@ type Issue struct {
 }
 
 type RelatedDocumentation struct {
-	Issue           int    `json:"issue"`
-	PlanID          string `json:"plan_id"`
-	CommentID       int64  `json:"comment_id"`
-	PullRequest     int    `json:"pull_request,omitempty"`
-	Decision        string `json:"decision"`
-	ImplementingPRs []PR   `json:"implementing_prs"`
-	Title           string `json:"title"`
-	Result          string `json:"result"`
+	Issue           int      `json:"issue"`
+	PlanID          string   `json:"plan_id,omitempty"`
+	CommentID       int64    `json:"comment_id,omitempty"`
+	PullRequest     int      `json:"pull_request,omitempty"`
+	MergeSHA        string   `json:"merge_sha,omitempty"`
+	HelpPaths       []string `json:"help_paths,omitempty"`
+	Decision        string   `json:"decision"`
+	ImplementingPRs []PR     `json:"implementing_prs"`
+	Title           string   `json:"title"`
+	IssueBodyHash   string   `json:"issue_body_hash,omitempty"`
+	Result          string   `json:"result"`
 }
 type Config struct {
 	RepositoryPath, Repository, DocsRef string
@@ -286,6 +289,14 @@ func Build(ctx context.Context, c Config) (doctriage.Packet, BuildReport, error)
 	}
 	paths := map[string]bool{}
 	autoDocs := map[string]bool{}
+	for _, related := range c.Issue.RelatedDocumentation {
+		for _, path := range related.HelpPaths {
+			switch strings.ToLower(pathpkg.Ext(path)) {
+			case ".md", ".mdx":
+				autoDocs[path] = true
+			}
+		}
+	}
 	var patch strings.Builder
 	for _, change := range verified {
 		base, tip := change.base, change.tip
