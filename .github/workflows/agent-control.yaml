@@ -5,7 +5,7 @@ run-name: >-
       github.event.comment.user.login != vars.AGENT_ORG_BOT_LOGIN &&
       (startsWith(github.event.comment.body, '/agent revise ') || github.event.comment.body == '/agent revise') &&
       format('qip-agent-revise|{0}|{1}', github.event.issue.number, github.event.comment.id) ||
-      format('QIP agent control | {0}', github.event.pull_request.title || github.event.issue.title || inputs.operation || github.event_name) }}
+      format('QIP agent control | {0}', github.event.pull_request.title || github.event.issue.title || github.event_name) }}
 
 on:
   issue_comment:
