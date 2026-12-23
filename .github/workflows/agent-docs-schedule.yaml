@@ -2,7 +2,7 @@ name: QIP documentation queue
 
 on:
   # Merge jobs check out the base-context SHA and verify the PR through GitHub.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  pull_request:
     types: [closed]
   workflow_dispatch:
     inputs:
@@ -32,7 +32,7 @@ permissions: {}
 concurrency:
   group: >-
     ${{ github.event_name == 'issue_comment' && format('qip-docs-command-{0}', github.event.comment.id) ||
-        github.event_name == 'pull_request_target' && format('qip-docs-merge-{0}', github.run_id) ||
+        github.event_name == 'pull_request' && format('qip-docs-merge-{0}', github.run_id) ||
         'qip-docs-schedule' }}
   cancel-in-progress: false
 
@@ -91,7 +91,7 @@ jobs:
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch || 'main') &&
           ((github.workflow_ref == format('{0}/.github/workflows/agent-docs-schedule.yaml@{1}', github.repository, github.ref) &&
             (github.event_name == 'workflow_dispatch' ||
-             (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
+             (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
               github.event.pull_request.base.ref == github.event.repository.default_branch &&
               github.event.pull_request.base.repo.full_name == github.repository &&
               !startsWith(github.event.pull_request.head.ref, 'agent/docs/')))) ||
@@ -145,7 +145,7 @@ jobs:
           ISSUE: ${{ needs.authorize_command.outputs.issue || '0' }}
           IS_COMMAND: ${{ github.event_name == 'issue_comment' }}
           APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
-          MERGED: ${{ github.event_name == 'pull_request_target' }}
+          MERGED: ${{ github.event_name == 'pull_request' }}
           AGENT_ALLOWED_ACTORS: ${{ vars.AGENT_ALLOWED_ACTORS }}
         run: |
           [[ "$PROJECT_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid documentation project number'; exit 1; }
