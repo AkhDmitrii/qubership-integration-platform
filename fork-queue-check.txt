@@ -1,1 +1,2 @@
 The documentation queue checks the merged pull request on the fork.
+The read-only workflow stops after verifying the artifact.
