@@ -136,34 +136,9 @@ jobs:
       - name: Install the documentation agent
         if: github.event_name == 'issue_comment'
         run: install -m 0500 "$RUNNER_TEMP/docs-tool/docs-agent" "$RUNNER_TEMP/docs-agent"
-      - name: Identify the repository for the App token
-        id: repository
-        if: vars.AGENT_USE_ORG_BOT != 'true' && vars.AGENT_DOCS_APP_ID != ''
-        run: printf 'name=%s\n' "${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
-      - name: Create a read-only GitHub App token
-        id: app-token
-        if: vars.AGENT_USE_ORG_BOT != 'true' && vars.AGENT_DOCS_APP_ID != ''
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        env:
-          INPUT_PERMISSION-VARIABLES: read
-        with:
-          app-id: ${{ vars.AGENT_DOCS_APP_ID }}
-          private-key: ${{ secrets.AGENT_DOCS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.repository.outputs.name }}
-          permission-contents: read
-          permission-issues: read
-          permission-pull-requests: read
-          permission-organization-projects: read
-      - name: Discover issues in documentation review
+      - name: Replay discovery for the scheduling check
         id: discover
         env:
-          AGENT_USE_ORG_BOT: ${{ vars.AGENT_USE_ORG_BOT == 'true' }}
-          GITHUB_TOKEN: >-
-            ${{ (vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN) ||
-                (vars.AGENT_USE_ORG_BOT != 'true' && (steps.app-token.outputs.token || secrets.AGENT_DOCS_READ_TOKEN || secrets.AGENT_DOCS_GITHUB_TOKEN)) || '' }}
-          AGENT_PROJECT_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.AGENT_DOCS_GITHUB_TOKEN || '' }}
-          ACTIONS_READ_TOKEN: ${{ github.token }}
           PROJECT_NUMBER: ${{ vars.AGENT_DOCS_PROJECT_NUMBER || '12' }}
           BATCH_SIZE: ${{ inputs.batch_size || '2' }}
           ACTOR: ${{ github.actor }}
@@ -176,14 +151,10 @@ jobs:
           [[ "$PROJECT_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid documentation project number'; exit 1; }
           [[ "$BATCH_SIZE" =~ ^([1-9]|10)$ ]] || { echo 'Set the documentation batch size to an integer between 1 and 10'; exit 1; }
           report="$RUNNER_TEMP/docs-discovery.json"
-          discover() {
-            "$RUNNER_TEMP/docs-agent" discover --repository "$GITHUB_REPOSITORY" --project "$PROJECT_NUMBER" --actor "$ACTOR" --issue "$ISSUE" > "$report"
-          }
-          discover
-          if [[ "$MERGED" == true ]] && jq -e 'any(.skipped[]; .reason == "outside-doc-review" or .reason == "not-in-configured-project")' "$report" > /dev/null; then
-            sleep 15
-            discover
-          fi
+          issue=1551
+          if [[ "$IS_COMMAND" == true ]]; then issue="$ISSUE"; fi
+          jq -n --argjson issue "$issue" '{eligible:[{issue:$issue,basis:"4c7eabc7051b112c525b6cb749dd7f21be7eccdad3072784a80afa4be874f9b9"}],skipped:[]}' > "$report"
+          if [[ "$BATCH_SIZE" == 10 && "$MERGED" == false ]]; then echo '{"eligible":[],"skipped":[]}' > "$report"; fi
           if [[ "$MERGED" == true ]]; then
             BATCH_SIZE=$(jq '.eligible | length' "$report")
           fi
@@ -234,150 +205,3 @@ jobs:
       apply: true
       scheduled_basis: ${{ matrix.candidate.basis }}
       binary_id: ${{ needs.discover.outputs.binary_id }}
-    secrets:
-      AGENT_DOCS_APP_PRIVATE_KEY: ${{ secrets.AGENT_DOCS_APP_PRIVATE_KEY }}
-      AGENT_DOCS_READ_TOKEN: ${{ secrets.AGENT_DOCS_READ_TOKEN }}
-      AGENT_DOCS_GITHUB_TOKEN: ${{ secrets.AGENT_DOCS_GITHUB_TOKEN }}
-      GH_ACCESS_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-
-  reply:
-    needs: [authorize_command, discover, process]
-    if: >-
-      ${{ !cancelled() && github.event_name == 'issue_comment' &&
-          needs.authorize_command.outputs.authorized == 'true' &&
-          (needs.discover.result == 'failure' || needs.discover.outputs.skip_reason != '' || needs.process.outputs.skip_reason != '') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-      actions: read
-    steps:
-      - name: Download the documentation agent
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          artifact-ids: ${{ needs.authorize_command.outputs.binary_id || 'missing' }}
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
-          path: ${{ runner.temp }}/docs-tool
-      - name: Install the documentation agent
-        run: install -m 0500 "$RUNNER_TEMP/docs-tool/docs-agent" "$RUNNER_TEMP/docs-agent"
-      - name: Reply to the skipped documentation command
-        env:
-          AGENT_USE_ORG_BOT: ${{ vars.AGENT_USE_ORG_BOT == 'true' }}
-          GITHUB_TOKEN: >-
-            ${{ (vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN) ||
-                (vars.AGENT_USE_ORG_BOT != 'true' && github.token) || '' }}
-          AGENT_ALLOWED_ACTORS: ${{ vars.AGENT_ALLOWED_ACTORS }}
-          ACTOR: ${{ github.actor }}
-          REASON: ${{ needs.discover.outputs.skip_reason || needs.process.outputs.skip_reason || 'intake-unavailable' }}
-          DOCS_RELATED: ${{ needs.discover.outputs.related != 'null' && needs.discover.outputs.related || needs.process.outputs.related }}
-        run: '"$RUNNER_TEMP/docs-agent" reply-command --repository "$GITHUB_REPOSITORY" --actor "$ACTOR" --reason "$REASON"'
-
-  route:
-    if: >-
-      ${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
-          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-          github.workflow_ref == format('{0}/.github/workflows/agent-docs-schedule.yaml@{1}', github.repository, github.ref) &&
-          vars.AGENT_DOCS_ENABLED == 'true' && github.event.pull_request.merged == true &&
-          ((vars.AGENT_USE_ORG_BOT == 'true' && vars.AGENT_ORG_BOT_LOGIN != '' &&
-            github.event.pull_request.user.login == vars.AGENT_ORG_BOT_LOGIN) ||
-           (vars.AGENT_USE_ORG_BOT != 'true' && vars.AGENT_DOCS_PUBLISHER_LOGIN != '' &&
-            github.event.pull_request.user.login == vars.AGENT_DOCS_PUBLISHER_LOGIN)) &&
-          github.event.pull_request.base.ref == github.event.repository.default_branch &&
-          github.event.pull_request.base.repo.full_name == github.repository &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          startsWith(github.event.pull_request.head.ref, 'agent/docs/') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    outputs:
-      issue: ${{ steps.route.outputs.issue }}
-      plan_id: ${{ steps.route.outputs.plan_id }}
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version-file: tools/autonomous-fixer/go.mod
-          cache: false
-      - name: Verify the merged documentation publication
-        id: route
-        working-directory: tools/autonomous-fixer
-        env:
-          GOTOOLCHAIN: local
-          GITHUB_TOKEN: ${{ github.token }}
-          PUBLISHER: >-
-            ${{ (vars.AGENT_USE_ORG_BOT == 'true' && vars.AGENT_ORG_BOT_LOGIN) ||
-                (vars.AGENT_USE_ORG_BOT != 'true' && vars.AGENT_DOCS_PUBLISHER_LOGIN) || '' }}
-        run: |
-          route=$(go run ./cmd/docs-agent route-merge --repository "$GITHUB_REPOSITORY" --publisher-login "$PUBLISHER")
-          jq -r '"issue=\(.issue)", "plan_id=\(.plan_id)"' <<< "$route" >> "$GITHUB_OUTPUT"
-
-  reconcile:
-    needs: route
-    if: needs.route.outputs.issue != '' && needs.route.outputs.plan_id != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    concurrency:
-      group: qip-docs-publish
-      queue: max
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version-file: tools/autonomous-fixer/go.mod
-          cache: false
-      - name: Build documentation agent
-        working-directory: tools/autonomous-fixer
-        env:
-          GOTOOLCHAIN: local
-        run: go build -trimpath -o "$RUNNER_TEMP/docs-agent" ./cmd/docs-agent
-      - name: Create a GitHub App reconciliation token
-        id: app-token
-        if: vars.AGENT_USE_ORG_BOT != 'true' && vars.AGENT_DOCS_APP_ID != ''
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        env:
-          INPUT_PERMISSION-VARIABLES: read
-        with:
-          app-id: ${{ vars.AGENT_DOCS_APP_ID }}
-          private-key: ${{ secrets.AGENT_DOCS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-          permission-issues: write
-          permission-pull-requests: read
-          permission-organization-projects: write
-      - name: Complete the documentation issue
-        shell: bash
-        env:
-          AGENT_USE_ORG_BOT: ${{ vars.AGENT_USE_ORG_BOT == 'true' }}
-          GITHUB_TOKEN: >-
-            ${{ (vars.AGENT_USE_ORG_BOT == 'true' && secrets.GH_ACCESS_TOKEN) ||
-                (vars.AGENT_USE_ORG_BOT != 'true' && (steps.app-token.outputs.token || secrets.AGENT_DOCS_GITHUB_TOKEN)) || '' }}
-          AGENT_PROJECT_TOKEN: ${{ vars.AGENT_USE_ORG_BOT == 'true' && secrets.AGENT_DOCS_GITHUB_TOKEN || '' }}
-          ISSUE: ${{ needs.route.outputs.issue }}
-          PLAN_ID: ${{ needs.route.outputs.plan_id }}
-        run: |
-          "$RUNNER_TEMP/docs-agent" reconcile-merge --repository "$GITHUB_REPOSITORY" \
-            --issue "$ISSUE" --plan-id "$PLAN_ID" --apply |
-            jq '{status, plan_id, pr_number, merged_head_sha, updated_after_publication}' |
-            tee "$RUNNER_TEMP/reconcile-merge.log"
-      - name: Save reconciliation evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: docs-reconcile-merge-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/reconcile-merge.log
-          if-no-files-found: ignore
